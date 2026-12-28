@@ -1,4 +1,4 @@
-// 百变折纸（Origami Pets）：九大折纸桌宠（默认混编自动变换），含正方形零偏图集、QQ农场同层白手套、真Z序前景遮挡与多窗叠加引擎、视觉特效开关、3秒自动愈合与多青蛙合力顶窗破坏（DeskGlaze api=5）
+// 百变折纸（Origami Pets）：九大折纸桌宠（默认混编自动变换），含正方形零偏图集、QQ农场同层白手套、真Z序前景遮挡与多窗叠加引擎、视觉特效开关、3秒自动愈合破坏贴花与跨插件通用桌宠联动（DeskGlaze api=5）
 // 架构要点：自适应高帧率（高速/拖拽满刷、平稳巡航 60Hz 纯位移零重绘）+ 严格 16 图层上限 + 单桶正方形位图缓存 + 零主动打扰气泡。
 const L = (zh, en) => (String(desk.lang || '').startsWith('zh') ? zh : en);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -64,6 +64,24 @@ const FORM_LABEL = {
   boat:      () => L('风帆船', 'Sailboat'),
   rocket:    () => L('纸火箭', 'Rocket'),
 };
+
+const FORM_SHORT = {
+  plane:     () => L('纸飞机', 'Plane'),
+  crane:     () => L('千纸鹤', 'Crane'),
+  butterfly: () => L('蝴蝶', 'Bfly'),
+  frog:      () => L('跳跳蛙', 'Frog'),
+  boat:      () => L('风帆船', 'Boat'),
+  crab:      () => L('螃蟹', 'Crab'),
+  dragon:    () => L('游龙', 'Dragon'),
+  shuriken:  () => L('手里剑', 'Star'),
+  rocket:    () => L('纸火箭', 'Rocket'),
+};
+
+const FORM_GROUPS = [
+  { key: 'sky',   label: () => L('天空系', 'Sky'),   sameLabel: () => L('同系换', 'Sky'),   forms: ['plane', 'crane', 'butterfly'] },
+  { key: 'land',  label: () => L('水陆系', 'Shore'), sameLabel: () => L('同系换', 'Shore'), forms: ['frog', 'boat', 'crab'] },
+  { key: 'stunt', label: () => L('奇幻系', 'Stunt'), sameLabel: () => L('同系换', 'Stunt'), forms: ['dragon', 'shuriken', 'rocket'] },
+];
 
 const PROP_LABEL = {
   fan:        () => L('折纸风车', 'Pinwheel'),
@@ -175,6 +193,52 @@ function targetFpsLabel() {
   return `${clamp(Number(space?.hz) || 60, 30, 165)}Hz`;
 }
 
+// ---------- 时间段昼夜微习性（60s 低频缓存，零额外定时器开销） ----------
+let cachedHour = -1, cachedHourAt = -999;
+function currentHour() {
+  if (cachedHour < 0 || Math.abs(now - cachedHourAt) > 60) {
+    cachedHour = new Date().getHours();
+    cachedHourAt = now;
+  }
+  return cachedHour;
+}
+function dayPhase() {
+  const h = currentHour();
+  if (h >= 23 || h < 6) return 'night';
+  if (h < 10) return 'morning';
+  if (h < 19) return 'day';
+  return 'evening';
+}
+function circadianSpeedMul() {
+  const p = dayPhase();
+  if (p === 'night') return 0.82;
+  if (p === 'morning') return 1.04;
+  if (p === 'evening') return 0.94;
+  return 1.0;
+}
+function circadianPerchMul() {
+  const p = dayPhase();
+  if (p === 'night') return 1.45;
+  if (p === 'morning') return 0.92;
+  if (p === 'evening') return 1.12;
+  return 1.0;
+}
+function dayPhaseLabel() {
+  const p = dayPhase();
+  if (p === 'night') return L('深夜静栖', 'Night Calm');
+  if (p === 'morning') return L('清晨轻风', 'Morning');
+  if (p === 'evening') return L('晚间流光', 'Evening');
+  return L('日间活力', 'Daytime');
+}
+
+// 多只折纸（count >= 2）同层纯矢量小队色系（0 额外 PNG、0 额外位图缓存桶、巡航零重绘）
+const SQUAD_PALETTE = [
+  { main: '#F59E0B', sub: '#EF4444' }, // 0 号领航长机：朱金绯红
+  { main: '#38BDF8', sub: '#0284C7' }, // 1 号僚机：晴空天青
+  { main: '#34D399', sub: '#059669' }, // 2 号僚机：薄荷翡翠
+  { main: '#F472B6', sub: '#A855F7' }, // 3 号僚机：樱粉紫晶
+];
+
 // 向量折箭辅助（替代 <28px 极小图集 sprite，防止生成冗余小尺寸 ID2D1Bitmap 缓存桶）
 function chevronPoly(cx, cy, rad, sz, col, thick = 2.6) {
   const ux = Math.cos(rad), uy = Math.sin(rad);
@@ -185,13 +249,124 @@ function chevronPoly(cx, cy, rad, sz, col, thick = 2.6) {
   return `poly ${thick} ${col} ${n1(b1X)} ${n1(b1Y)} ${n1(tipX)} ${n1(tipY)} ${n1(b2X)} ${n1(b2Y)}`;
 }
 
-// ---------- 严格 16 图层托管（4 宠物 + 1 气泡 + 1 瞄准 + 2 小部件 + 2 动效 + 6 静态裂纹 = 16） ----------
+// 纯矢量同层王牌折纸皇冠（0 位图缓存桶、0 额外图层，巡航走 lastKey 零重绘）
+function drawOrigamiCrown(draw, kx, ky) {
+  draw.push(`rect ${n1(kx - 8)} ${n1(ky - 4)} 16 5 1.5 #F59E0B`);
+  draw.push(`poly 2.2 #FACC15 ${n1(kx - 8)} ${n1(ky)} ${n1(kx - 10)} ${n1(ky - 9)} ${n1(kx - 4)} ${n1(ky - 4)} ${n1(kx)} ${n1(ky - 11)} ${n1(kx + 4)} ${n1(ky - 4)} ${n1(kx + 10)} ${n1(ky - 9)} ${n1(kx + 8)} ${n1(ky)} ${n1(kx - 8)} ${n1(ky)}`);
+  draw.push(`poly 1.2 #92400E ${n1(kx - 8)} ${n1(ky)} ${n1(kx - 10)} ${n1(ky - 9)} ${n1(kx - 4)} ${n1(ky - 4)} ${n1(kx)} ${n1(ky - 11)} ${n1(kx + 4)} ${n1(ky - 4)} ${n1(kx + 10)} ${n1(ky - 9)} ${n1(kx + 8)} ${n1(ky)} ${n1(kx - 8)} ${n1(ky)}`);
+  draw.push(`circle ${n1(kx)} ${n1(ky - 3)} 1.8 #EF4444`);
+  draw.push(`circle ${n1(kx)} ${n1(ky - 11.5)} 1.6 #FEF08A`);
+}
+
+// 纯矢量同层游龙折纸龙珠（0 位图缓存桶、0 额外图层）
+function drawDragonPearl(draw, px, py) {
+  draw.push(`ring ${n1(px)} ${n1(py)} 11.5 1.8 1 #FBBF24`);
+  draw.push(`circle ${n1(px)} ${n1(py)} 8.2 #F59E0B`);
+  draw.push(`circle ${n1(px)} ${n1(py)} 5.4 #FEF08A`);
+  draw.push(`poly 1.3 #FFFFFF ${n1(px)} ${n1(py - 5)} ${n1(px + 5)} ${n1(py)} ${n1(px)} ${n1(py + 5)} ${n1(px - 5)} ${n1(py)} ${n1(px)} ${n1(py - 5)}`);
+}
+
+// 纯矢量四角折纸幸运星（千纸鹤祈福星环与深色模式夜光点缀复用）
+function drawStarDiamond(draw, sx, sy, r, col) {
+  const ir = r * 0.36;
+  draw.push(`poly 1.6 ${col} ${n1(sx)} ${n1(sy - r)} ${n1(sx + ir)} ${n1(sy - ir)} ${n1(sx + r)} ${n1(sy)} ${n1(sx + ir)} ${n1(sy + ir)} ${n1(sx)} ${n1(sy + r)} ${n1(sx - ir)} ${n1(sy + ir)} ${n1(sx - r)} ${n1(sy)} ${n1(sx - ir)} ${n1(sy - ir)} ${n1(sx)} ${n1(sy - r)}`);
+}
+
+// 纯矢量同层多宠小队佩饰（仅 count >= 2 时启用；位置随既有姿态静态缓存，巡航零重绘）
+function drawSquadAccent(draw, p, cx, cy, sz, cw, ch, flip, rad) {
+  if (planes.length < 2) return;
+  const pal = SQUAD_PALETTE[p.idx % SQUAD_PALETTE.length];
+  const isLead = p.idx === 0;
+  if (p.form === 'boat') {
+    const dir = p.boatDir >= 0 ? 1 : -1;
+    const mx = clamp(cx, 12, cw - 12);
+    const my = clamp(cy - sz * 0.34, 10, ch - 12);
+    const fx = clamp(mx - dir * (isLead ? 15 : 12), 6, cw - 6);
+    draw.push(`line ${n1(mx)} ${n1(my + 8)} ${n1(mx)} ${n1(my - 4)} 1.6 #64748B`);
+    draw.push(`poly 2.0 ${pal.main} ${n1(mx)} ${n1(my - 4)} ${n1(fx)} ${n1(my + 1)} ${n1(mx)} ${n1(my + 5)} ${n1(mx)} ${n1(my - 4)}`);
+    if (isLead) draw.push(`circle ${n1(mx)} ${n1(my - 5)} 2.0 ${pal.sub}`);
+    return;
+  }
+  if (p.form === 'shuriken') {
+    draw.push(`ring ${n1(cx)} ${n1(cy)} ${n1(isLead ? 9.5 : 7.5)} 1.8 1 ${pal.main}`);
+    draw.push(`circle ${n1(cx)} ${n1(cy)} 2.4 ${pal.sub}`);
+    return;
+  }
+  if (p.form === 'frog' || p.form === 'crab') {
+    const sgn = flip ? -1 : 1;
+    const bx = clamp(cx + sgn * sz * 0.14, 10, cw - 10);
+    const by = clamp(cy - sz * 0.16, 10, ch - 10);
+    draw.push(`poly 1.8 ${pal.main} ${n1(bx - 6)} ${n1(by - 3)} ${n1(bx)} ${n1(by)} ${n1(bx - 6)} ${n1(by + 3)} ${n1(bx - 6)} ${n1(by - 3)}`);
+    draw.push(`poly 1.8 ${pal.main} ${n1(bx + 6)} ${n1(by - 3)} ${n1(bx)} ${n1(by)} ${n1(bx + 6)} ${n1(by + 3)} ${n1(bx + 6)} ${n1(by - 3)}`);
+    draw.push(`circle ${n1(bx)} ${n1(by)} 2.1 ${pal.sub}`);
+    return;
+  }
+  if (p.form === 'butterfly') {
+    const wx = clamp(cx + (flip ? -1 : 1) * sz * 0.24, 8, cw - 8);
+    const wy = clamp(cy - sz * 0.24, 8, ch - 8);
+    drawStarDiamond(draw, wx, wy, isLead ? 4.8 : 3.8, pal.main);
+    if (isLead) draw.push(`circle ${n1(wx)} ${n1(wy)} 1.7 ${pal.sub}`);
+    return;
+  }
+  if (p.form === 'dragon') {
+    const bx = clamp(cx - Math.cos(rad) * sz * 0.22, 10, cw - 10);
+    const by = clamp(cy - Math.sin(rad) * sz * 0.22, 10, ch - 10);
+    const px = -Math.sin(rad), py = Math.cos(rad);
+    const t1x = clamp(bx - Math.cos(rad) * 14 + px * 8, 6, cw - 6);
+    const t1y = clamp(by - Math.sin(rad) * 14 + py * 8, 6, ch - 6);
+    const t2x = clamp(bx - Math.cos(rad) * 14 - px * 8, 6, cw - 6);
+    const t2y = clamp(by - Math.sin(rad) * 14 - py * 8, 6, ch - 6);
+    draw.push(`line ${n1(bx)} ${n1(by)} ${n1(t1x)} ${n1(t1y)} 2.2 ${pal.main}`);
+    draw.push(`line ${n1(bx)} ${n1(by)} ${n1(t2x)} ${n1(t2y)} 2.0 ${pal.sub}`);
+    return;
+  }
+  // plane / crane / rocket：机尾小队色折纸燕尾飘带（0 号领航长机双飘带 + 金星点）
+  const ux = Math.cos(rad), uy = Math.sin(rad);
+  const px = -uy, py = ux;
+  const tailX = cx - ux * (sz * 0.34), tailY = cy - uy * (sz * 0.34);
+  const len = isLead ? 16 : 12;
+  const e1x = clamp(tailX - ux * len + px * 5.5, 6, cw - 6);
+  const e1y = clamp(tailY - uy * len + py * 5.5, 6, ch - 6);
+  const tx0 = clamp(tailX, 6, cw - 6), ty0 = clamp(tailY, 6, ch - 6);
+  draw.push(`line ${n1(tx0)} ${n1(ty0)} ${n1(e1x)} ${n1(e1y)} 2.2 ${pal.main}`);
+  if (isLead) {
+    const e2x = clamp(tailX - ux * len - px * 5.5, 6, cw - 6);
+    const e2y = clamp(tailY - uy * len - py * 5.5, 6, ch - 6);
+    draw.push(`line ${n1(tx0)} ${n1(ty0)} ${n1(e2x)} ${n1(e2y)} 2.0 ${pal.sub}`);
+    draw.push(`circle ${n1(tx0)} ${n1(ty0)} 2.1 ${pal.main}`);
+  } else {
+    draw.push(`circle ${n1(e1x)} ${n1(e1y)} 1.8 ${pal.sub}`);
+  }
+}
+
+// 纯矢量同层旋转晕眩金星圈（穿花环撞框 / 气球弹晕 / 漩涡反吐专用，0 位图桶）
+function drawDizzyHalo(draw, cx, cy, sz, cw, ch, step) {
+  const hy = clamp(cy - sz * 0.38, 12, ch - 12);
+  const rx = 15, ry = 5.5;
+  const pts = [];
+  for (let k = 0; k <= 10; k++) {
+    const a = (k / 10) * Math.PI * 2;
+    pts.push(n1(clamp(cx + Math.cos(a) * rx, 6, cw - 6)), n1(clamp(hy + Math.sin(a) * ry, 6, ch - 6)));
+  }
+  draw.push(`poly 1.4 #FDE047 ${pts.join(' ')}`);
+  const baseA = ((step - 1) / 8) * Math.PI * 2;
+  for (let k = 0; k < 2; k++) {
+    const a = baseA + k * Math.PI;
+    const sx = clamp(cx + Math.cos(a) * rx, 8, cw - 8);
+    const sy = clamp(hy + Math.sin(a) * ry, 8, ch - 8);
+    drawStarDiamond(draw, sx, sy, k === 0 ? 4.8 : 3.8, k === 0 ? '#FACC15' : '#F87171');
+  }
+}
+
+// ---------- 严格 16 图层托管（4 宠物 + 1 卷角 + 1 瞄准 + 2 小部件 + 2 动效 + 6 静态裂纹 <= 16） ----------
 const liveLayers = new Set();
 const FX_SLOTS = ['fx0', 'fx1'];
 const fxBursts = [];
 const SCAR_SLOTS = ['s0', 's1', 's2', 's3', 's4', 's5'];
 const scarClusters = [];
 let aimOwnerSlot = '';
+let cornerNote = null;
+let nextCornerAt = 0;
 
 function clearAimLayer(slot = '') {
   if (slot && aimOwnerSlot && aimOwnerSlot !== slot) return;
@@ -206,10 +381,14 @@ function setLayer(name, v) {
     return;
   }
   if (!liveLayers.has(name) && liveLayers.size >= 16) {
-    if (fxBursts.length) {
+    if (name !== 'corner' && cornerNote && liveLayers.has('corner')) {
+      cornerNote = null;
+      if (liveLayers.delete('corner')) desk.layer('corner', null);
+    }
+    if (liveLayers.size >= 16 && fxBursts.length) {
       const oldFx = fxBursts.shift();
       if (oldFx && liveLayers.delete(oldFx.slot)) desk.layer(oldFx.slot, null);
-    } else if (scarClusters.length) {
+    } else if (liveLayers.size >= 16 && scarClusters.length) {
       const oldSc = scarClusters.shift();
       if (oldSc && liveLayers.delete(oldSc.slot)) desk.layer(oldSc.slot, null);
     }
@@ -242,6 +421,11 @@ function flushStats(force = false) {
 let space = null, prevDock = null, now = time(), panelOpen = false;
 let spaceWinSig = '';
 let winField = { list: [], entries: [], byId: new Map() };
+let prevWinRects = new Map();
+let prevIsland = null;
+let islandReactCd = 0;
+let popupScatterCd = 0;
+let lastGlobalAutoMorphAt = 0;
 let capyAck = false;
 let capyPeers = [];
 let otherPeers = [];
@@ -424,35 +608,6 @@ function winPerchSpotAt(w, winIdx, half, x) {
   return null;
 }
 
-// 识别未全屏/未最大化的浮动应用窗口
-function isFloatingAppWin(w) {
-  if (!w || !space) return false;
-  const availH = floorY(space) - barTop(space);
-  return w.w >= 220 && w.h >= 150 && (w.w < space.w - 32 || w.h < availH - 36);
-}
-
-// 查找靠屏幕下方、上方有空间且底边真正暴露在最前方的未全屏浮动窗口
-function findLowPushableWindow() {
-  if (!space || !isHeavyChaos()) return null;
-  const safeTop = barTop(space) + 100;
-  const floor = floorY(space);
-  let best = null, bestBot = -1;
-  for (const entry of winField.entries) {
-    const w = entry.w;
-    if (!isFloatingAppWin(w)) continue;
-    if (w.y <= safeTop) continue;
-    if (!entry.visBotSegs.some(([a, b]) => b - a >= 140)) continue;
-    const bot = w.y + w.h;
-    if (bot > space.h * 0.54 || (w.y + w.h * 0.5) > space.h * 0.50) {
-      if (bot <= floor + 60 && bot > bestBot) {
-        bestBot = bot;
-        best = w;
-      }
-    }
-  }
-  return best;
-}
-
 // 外轮廓侧壁窄走廊准入：仅与屏幕边和其它可见窗的真实外轮廓侧壁测距，彻底无视被挡后台窗
 function outerSideHasClearance(entry, side, y, minGap) {
   if (!space || !entry) return false;
@@ -497,34 +652,6 @@ function sendPeer(to, data) {
 function broadcastGenericPeers(data) {
   if (!on('capy', '1') || !genericPeerIds.size) return;
   for (const pid of genericPeerIds) sendPeer(pid, data);
-}
-
-function hitAppWindow(winId, mode, dx = 0, dy = 0) {
-  if (!isHeavyChaos() || !winId || winId === 'screen') return false;
-  if (typeof desk.hitWindow === 'function') {
-    try { desk.hitWindow(winId, mode, clamp(dx, -130, 130), clamp(dy, -110, 110)); return true; } catch { return false; }
-  }
-  if (mode !== 'collapse' && typeof desk.shakeWindow === 'function') {
-    try { desk.shakeWindow(winId, clamp(dx, -18, 18), clamp(dy, -18, 18)); return true; } catch { return false; }
-  }
-  return false;
-}
-
-function restoreAppWindows() {
-  if (typeof desk.restoreWindows === 'function') {
-    try { desk.restoreWindows(); return true; } catch { return false; }
-  }
-  return false;
-}
-
-function safeShakeWindow(winId, vx, vy, boost = 1.0, mode = 'shove') {
-  if (!isHeavyChaos() || !winId || winId === 'screen') return false;
-  const spd = Math.hypot(vx, vy) || 1;
-  const amp = mode === 'shake' ? clamp((spd / 120) * boost, 8, 17) : clamp((spd / 18) * boost, 34, 96);
-  let dx = (vx / spd) * amp;
-  let dy = (vy / spd) * amp * 0.72;
-  if (Math.abs(dx) < 12 && Math.abs(dy) < 12) dx = (Math.random() < 0.5 ? 1 : -1) * (mode === 'shake' ? 12 : 46);
-  return hitAppWindow(winId, mode, dx, dy);
 }
 
 function updateCapyPeers(rawList) {
@@ -1090,7 +1217,6 @@ function healScarNear(wx, wy, radius = 78) {
 }
 
 function clearAllScars(withBandaid = false) {
-  restoreAppWindows();
   if (!scarClusters.length) return;
   if (withBandaid) {
     for (const cl of scarClusters) {
@@ -1168,25 +1294,242 @@ function stepScars() {
   return soon;
 }
 
-// ---------- 皮肤同步折纸小部件（5 款，同屏最多 2 个；独立低频绘制 + 可视风流 + 手风琴跳板） ----------
+// ---------- 桌面窗口「折纸便签角 / 书签卷角」（0 FPS 纯矢量，随窗口 SetWindowPos 零重绘平移） ----------
+function clearCornerNote() {
+  if (!cornerNote && !liveLayers.has('corner')) return;
+  cornerNote = null;
+  setLayer('corner', null);
+  if (menuCtx.kind === 'corner') {
+    menuCtx = { kind: 'bar', slot: '' };
+    refreshMenu();
+  }
+}
+
+function drawCornerNote(cn) {
+  if (!cn || !space || space.full) return;
+  const comic = isComic(), sk = skinKey();
+  const pal = comic
+    ? { fold: '#FEF3C7', back: '#1E293B', border: '#1E2642', star: '#F59E0B', accent: '#F472B6' }
+    : (sk === 'kraft'
+      ? { fold: '#E6C89F', back: '#78350F', border: '#8C5E35', star: '#F59E0B', accent: '#B45309' }
+      : (sk === 'origami'
+        ? { fold: '#FEE2E2', back: '#991B1B', border: '#DC2626', star: '#FACC15', accent: '#EF4444' }
+        : (sk === 'foil'
+          ? { fold: '#E2E8F0', back: '#334155', border: '#475569', star: '#38BDF8', accent: '#0284C7' }
+          : { fold: '#F8FAFC', back: '#1E293B', border: '#334155', star: '#F59E0B', accent: '#38BDF8' })));
+  const draw = [];
+  if (cn.anchor === 'bl') {
+    // 左下角书页翻折卷角（46x46，绝不遮挡右上窗口按钮）
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      draw.push(`line 2 ${n1(10 + t * 32)} ${n1(6 + t * 32)} 44 5.5 ${pal.back}`);
+    }
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      draw.push(`line ${n1(4 + t * 30)} ${n1(12 + t * 28)} ${n1(36)} ${n1(12 + t * 28)} 4.6 ${pal.fold}`);
+    }
+    draw.push(`poly 2.0 ${pal.border} 2 8 38 44 2 44 2 8`);
+    draw.push(`poly 2.0 ${pal.border} 2 8 36 10 38 44 2 8`);
+    draw.push(`line 4 10 36 42 1.8 ${pal.accent}`);
+    drawStarDiamond(draw, 24, 21, 5.2, pal.star);
+  } else {
+    // 左上标题栏安全折边书签角（位于 w.x + 84 处，避开左上图标与右上控制钮）
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      draw.push(`line ${n1(6 + t * 14)} 2 ${n1(40 - t * 14)} ${n1(34 - t * 12)} 5.2 ${pal.back}`);
+    }
+    draw.push(`rect 8 2 30 24 3 ${pal.fold}`);
+    draw.push(`poly 2.0 ${pal.border} 8 2 38 2 38 30 23 21 8 30 8 2`);
+    draw.push(`line 10 5 36 5 1.8 ${pal.accent}`);
+    drawStarDiamond(draw, 23, 13, 5.0, pal.star);
+  }
+  const lx = +clamp(cn.x, 0, Math.max(0, space.w - cn.w)).toFixed(1);
+  const ly = +clamp(cn.y, 0, Math.max(0, space.h - cn.h)).toFixed(1);
+  cn.lastPos = `${lx},${ly}`;
+  setLayer('corner', { x: lx, y: ly, w: cn.w, h: cn.h, hit: true, draw });
+}
+
+function syncCornerWithSpace() {
+  if (!space || space.full || space.idle) {
+    clearCornerNote();
+    return;
+  }
+  if (cornerNote) {
+    const entry = winField.byId.get(cornerNote.winId);
+    const w = entry?.idx === 0 ? entry.w : null;
+    if (!w || w.w < 340 || w.h < 220 || now - cornerNote.born > 45) {
+      clearCornerNote();
+      return;
+    }
+    const nx = w.x + cornerNote.ox;
+    const ny = w.y + cornerNote.oy;
+    if (nx < 0 || ny < barTop(space) || nx + cornerNote.w > space.w || ny + cornerNote.h > floorY(space)) {
+      clearCornerNote();
+      return;
+    }
+    if (Math.abs(nx - cornerNote.x) >= 0.5 || Math.abs(ny - cornerNote.y) >= 0.5) {
+      cornerNote.x = nx;
+      cornerNote.y = ny;
+      const lx = +clamp(nx, 0, Math.max(0, space.w - cornerNote.w)).toFixed(1);
+      const ly = +clamp(ny, 0, Math.max(0, space.h - cornerNote.h)).toFixed(1);
+      const posStr = `${lx},${ly}`;
+      if (posStr !== cornerNote.lastPos) {
+        cornerNote.lastPos = posStr;
+        setLayer('corner', { x: lx, y: ly });
+      }
+    }
+    return;
+  }
+
+  if (now < nextCornerAt || liveLayers.size > 13 || !winField.entries.length) return;
+  const w = winField.entries[0].w;
+  if (!w || w.w < 340 || w.h < 220) return;
+
+  const cw = 46, ch = 46;
+  const dock = space.dock;
+  let anchor = '', ox = 0, oy = 0;
+
+  // 优先左下角（自然书页折角，完全避开右上角窗口控制按钮）
+  const blX = w.x, blY = w.y + w.h - ch;
+  const blDockHit = dock && blX < dock.x + dock.w + 8 && blX + cw > dock.x - 8 && blY + ch > dock.y - 8 && blY < dock.y + dock.h + 8;
+  if (blX >= 4 && blY >= barTop(space) + 12 && blY + ch <= floorY(space) - 10 && !blDockHit) {
+    anchor = 'bl'; ox = 0; oy = w.h - ch;
+  } else if (w.w >= 360 && w.y >= barTop(space) + 6 && w.y + ch <= floorY(space) - 24) {
+    // 回退左上标题栏安全折边（避开左上图标 64px 与右上控制按钮 190px）
+    anchor = 'tl'; ox = 84; oy = 0;
+  } else {
+    return;
+  }
+
+  cornerNote = {
+    winId: w.id, anchor, ox, oy,
+    x: w.x + ox, y: w.y + oy, w: cw, h: ch,
+    born: now, lastPos: '',
+  };
+  drawCornerNote(cornerNote);
+}
+
+function peelCornerNote(byPet = null) {
+  if (!cornerNote || !space) return;
+  const cx = cornerNote.x + cornerNote.w * 0.5;
+  const cy = cornerNote.y + cornerNote.h * 0.5;
+  clearCornerNote();
+  nextCornerAt = now + rand(36, 56);
+  stats.ringScore += 15;
+  markStats();
+  spawnBurst('stars', cx, cy, { stamp: isComic() ? L('翻角!', 'PEEL!') : '' });
+
+  const targetPet = byPet || planes
+    .filter(p => p.mode !== 'aim' && p.mode !== 'respawn' && p.mode !== 'flat')
+    .sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))[0];
+  if (targetPet && !byPet) {
+    const dx = cx - targetPet.x, dy = cy - targetPet.y;
+    const d = Math.hypot(dx, dy) || 1;
+    if (targetPet.form === 'frog') {
+      targetPet.frogFace = dx >= 0 ? 1 : -1;
+      targetPet.frogLeapNow(clamp(dx * 1.1, -460, 460), -clamp(Math.max(420, Math.abs(dy) * 1.4 + 260), 420, 720));
+    } else if (targetPet.form === 'boat' && targetPet.mode === 'sail') {
+      targetPet.boatDir = dx >= 0 ? 1 : -1;
+      targetPet.boatWaveVel = targetPet.boatDir * 440;
+      targetPet.boatBoostUntil = now + 2.0;
+      targetPet.boatRockAmp = 12;
+    } else if (targetPet.form === 'crab' && targetPet.mode === 'walk') {
+      targetPet.crabDir = dx >= 0 ? 1 : -1;
+      targetPet.crabBurstVel = targetPet.crabDir * 360;
+      targetPet.crabSnapUntil = now + 0.9;
+    } else {
+      const sp = clamp(d * 1.35, 320, 560);
+      targetPet.takeoff((dx / d) * sp, (dy / d) * sp - 40);
+      if (targetPet.form === 'crane' || targetPet.form === 'butterfly') {
+        targetPet.craneBlessUntil = Math.max(targetPet.craneBlessUntil, now + 4.0);
+      }
+    }
+  }
+  if (panelOpen) drawPanel();
+  wake();
+}
+
+// ---------- 皮肤同步折纸小部件（5 款 + 3 套矢量装饰样式 + 一键机关赛道双摆；同屏最多 2 个） ----------
 const PROP_SLOTS = ['prop0', 'prop1'];
-const props = []; // { slot, kind, x, y, baseY, w, h, dir, power, frame, lastDraw, combo, lastHit, respawnAt, drag, lastKey, lastPos, wheelCd }
+const PROP_THEMES = [
+  { name: () => L('晴空原色', 'Sky Classic'), primary: '#38A8FF', accent: '#F59E0B', ribbonA: '#38BDF8', ribbonB: '#FACC15' },
+  { name: () => L('庆典金绯', 'Festival Gold'), primary: '#F59E0B', accent: '#EF4444', ribbonA: '#EF4444', ribbonB: '#FDE047' },
+  { name: () => L('星辉霓虹', 'Starlight'), primary: '#A855F7', accent: '#22D3EE', ribbonA: '#22D3EE', ribbonB: '#F472B6' },
+];
+const props = []; // { slot, kind, x, y, baseY, w, h, dir, power, frame, lastDraw, combo, lastHit, respawnAt, drag, lastKey, lastPos, wheelCd, styleIdx, failUntil, failDir, failTag, targetedUntil, forceOutcome }
+let propCourseIdx = 0;
+let lastFleetRingHitAt = 0;
 
 function findProp(kind) { return props.find(p => p.kind === kind); }
 
 function makeProp(slot, kind, x, y) {
   const def = {
-    fan:        { w: 112, h: 172, x: x ?? space.w * 0.24, y: y ?? floorY(space) - 72 },
-    trampoline: { w: 106, h: 98,  x: x ?? space.w * 0.48, y: y ?? floorY(space) - 48 },
-    ring:       { w: 96,  h: 124, x: x ?? space.w * 0.72, y: y ?? clamp(space.h * 0.36, barTop(space) + 92, floorY(space) - 120) },
-    portal:     { w: 106, h: 106, x: x ?? space.w * 0.50, y: y ?? clamp(space.h * 0.44, barTop(space) + 92, floorY(space) - 120) },
-    balloon:    { w: 92,  h: 118, x: x ?? space.w * 0.64, y: y ?? clamp(space.h * 0.30, barTop(space) + 95, floorY(space) - 150) },
+    fan:        { w: 112, h: 176, x: x ?? space.w * 0.24, y: y ?? floorY(space) - 72 },
+    trampoline: { w: 112, h: 108, x: x ?? space.w * 0.48, y: y ?? floorY(space) - 48 },
+    ring:       { w: 112, h: 146, x: x ?? space.w * 0.72, y: y ?? clamp(space.h * 0.36, barTop(space) + 92, floorY(space) - 120) },
+    portal:     { w: 116, h: 124, x: x ?? space.w * 0.50, y: y ?? clamp(space.h * 0.44, barTop(space) + 92, floorY(space) - 120) },
+    balloon:    { w: 104, h: 138, x: x ?? space.w * 0.64, y: y ?? clamp(space.h * 0.30, barTop(space) + 95, floorY(space) - 150) },
   }[kind];
   return {
     slot, kind, x: def.x, y: def.y, baseY: def.y, w: def.w, h: def.h,
     dir: 'up', power: 1.0, frame: 0, lastDraw: 0, combo: 0, lastHit: 0, respawnAt: 0,
     drag: null, lastKey: '', lastPos: '', wheelCd: 0,
+    styleIdx: 0, failUntil: 0, failDir: 1, failTag: '', targetedUntil: 0, forceOutcome: '',
   };
+}
+
+function cyclePropStyle(pr) {
+  if (!pr) return;
+  pr.styleIdx = (pr.styleIdx + 1) % PROP_THEMES.length;
+  pr.lastKey = '';
+  drawProp(pr, true);
+  if (menuCtx.kind === 'prop' && menuCtx.slot === pr.slot) refreshMenu();
+  wake();
+}
+
+// 一键「机关赛道」双摆预设：3 套黄金连携赛道循环布设，直接唤醒场上宠前来挑战！
+function deployPropCourse() {
+  if (!space || space.full) return;
+  while (props.length) setLayer(props.pop().slot, null);
+  const top = barTop(space), floor = floorY(space);
+  const course = propCourseIdx % 3;
+  propCourseIdx = (propCourseIdx + 1) % 3;
+  if (course === 0) {
+    // 赛道 1：超级弹簧跳板 -> 斜上方花环靶
+    const p0 = makeProp('prop0', 'trampoline', clamp(space.w * 0.38, 90, space.w - 160), floor - 52);
+    p0.power = 1.48; p0.styleIdx = 1;
+    const p1 = makeProp('prop1', 'ring', clamp(space.w * 0.62, 160, space.w - 90), clamp(space.h * 0.38, top + 115, floor - 180));
+    p1.styleIdx = 1;
+    props.push(p0, p1);
+  } else if (course === 1) {
+    // 赛道 2：右向风车 -> 顺风热气球靶
+    const p0 = makeProp('prop0', 'fan', clamp(space.w * 0.24, 96, space.w - 220), clamp(space.h * 0.44, top + 120, floor - 120));
+    p0.dir = 'right'; p0.styleIdx = 0;
+    const p1 = makeProp('prop1', 'balloon', clamp(space.w * 0.68, 180, space.w - 96), clamp(space.h * 0.40, top + 115, floor - 160));
+    p1.styleIdx = 0;
+    props.push(p0, p1);
+  } else {
+    // 赛道 3：空中花环靶 -> 延长线折纸漩涡
+    const p0 = makeProp('prop0', 'ring', clamp(space.w * 0.40, 110, space.w - 200), clamp(space.h * 0.40, top + 115, floor - 150));
+    p0.styleIdx = 2;
+    const p1 = makeProp('prop1', 'portal', clamp(space.w * 0.68, 180, space.w - 110), clamp(space.h * 0.40, top + 115, floor - 150));
+    p1.styleIdx = 2;
+    props.push(p0, p1);
+  }
+  for (const pr of props) {
+    drawProp(pr, true);
+    spawnBurst('stars', pr.x, pr.y);
+  }
+  notifyCapyFan();
+  // 立即解除寻找冷却，让场上折纸主动展开首轮赛道挑战
+  for (const p of planes) {
+    if (p.mode === 'aim' || p.mode === 'respawn') continue;
+    p.propSeekCd = 0;
+    p.propGoal = null;
+  }
+  refreshMenu();
+  drawPanel();
+  wake();
 }
 
 function notifyCapyFan() {
@@ -1289,6 +1632,11 @@ function drawProp(pr, force = false) {
   }
   const posStr = `${lx},${ly}`;
 
+  const theme = PROP_THEMES[(pr.styleIdx || 0) % PROP_THEMES.length];
+  const failing = now < (pr.failUntil || 0);
+  const fxOn = isFxOn();
+  const failTick = failing ? Math.floor(now * 20) % 8 : 0;
+
   let key = '';
   const draw = [];
   if (pr.kind === 'fan') {
@@ -1298,8 +1646,7 @@ function drawProp(pr, force = false) {
     }
     pr.lastDraw = now;
     pr.frame = (pr.frame + 1) % 8;
-    const fxOn = isFxOn();
-    key = `fan|${mf}|${pr.frame}|${pr.dir}|${fxOn ? 1 : 0}`;
+    key = `fan|${mf}|${pr.frame}|${pr.dir}|${fxOn ? 1 : 0}|st${pr.styleIdx}|f${failTick}`;
     if (!force && key === pr.lastKey) {
       if (posStr !== pr.lastPos) { pr.lastPos = posStr; setLayer(pr.slot, { x: lx, y: ly }); }
       return;
@@ -1307,6 +1654,10 @@ function drawProp(pr, force = false) {
     const wx = pr.dir === 'right' ? 6 : (pr.dir === 'left' ? cw - 98 : cw / 2 - 46);
     const wy = pr.dir === 'up' ? ch - 98 : (pr.dir === 'down' ? 6 : ch / 2 - 46);
     const ribDeg = pr.dir === 'up' ? 270 : (pr.dir === 'down' ? 90 : (pr.dir === 'left' ? 180 : 0));
+    const ribRad = (ribDeg * Math.PI) / 180;
+    // 立体折纸握柄支架与风道导流线（0 位图桶）
+    const hubX = wx + 46, hubY = wy + 46;
+    draw.push(`line ${n1(hubX)} ${n1(hubY + 12)} ${n1(hubX)} ${n1(Math.min(ch - 4, wy + 94))} 3.8 #8C5E35`);
     if (fxOn) {
       const phase = (pr.frame % 8) / 8;
       for (let i = 0; i < 3; i++) {
@@ -1320,35 +1671,80 @@ function drawProp(pr, force = false) {
         const rSz = Math.round(30 + (1 - Math.abs(t - 0.5) * 1.4) * 10);
         draw.push(`sprite ${n1(rx - rSz / 2)} ${n1(ry - rSz / 2)} ${rSz} ${rSz} 8 6 ${MORPH.WIND_RIBBON} ${mf} ${ribDeg}`);
       }
+      // 轻盈风道边界导流线
+      const guideCol = theme.primary;
+      if (pr.dir === 'up' || pr.dir === 'down') {
+        const gy0 = pr.dir === 'up' ? 8 : wy + 86, gy1 = pr.dir === 'up' ? wy + 6 : ch - 8;
+        draw.push(`line ${n1(cw / 2 - 34)} ${n1(gy0)} ${n1(cw / 2 - 34)} ${n1(gy1)} 1.3 ${guideCol}`);
+        draw.push(`line ${n1(cw / 2 + 34)} ${n1(gy0)} ${n1(cw / 2 + 34)} ${n1(gy1)} 1.3 ${guideCol}`);
+      } else {
+        const gx0 = pr.dir === 'right' ? wx + 86 : 8, gx1 = pr.dir === 'right' ? cw - 8 : wx + 6;
+        draw.push(`line ${n1(gx0)} ${n1(ch / 2 - 32)} ${n1(gx1)} ${n1(ch / 2 - 32)} 1.3 ${guideCol}`);
+        draw.push(`line ${n1(gx0)} ${n1(ch / 2 + 32)} ${n1(gx1)} ${n1(ch / 2 + 32)} 1.3 ${guideCol}`);
+      }
     }
     draw.push(`sprite ${n1(wx)} ${n1(wy)} 92 92 8 6 ${MORPH.FAN[pr.frame % 4]} ${mf} 0`);
-    const ribRad = (ribDeg * Math.PI) / 180;
+    draw.push(`circle ${n1(hubX)} ${n1(hubY)} 5.2 ${theme.accent}`);
+    draw.push(`circle ${n1(hubX)} ${n1(hubY)} 2.2 #FFFFFF`);
     draw.push(`circle ${n1(wx + 78)} ${n1(wy + 78)} 10 ${desk.dark ? '#1E293B' : '#FFFFFF'}`);
-    draw.push(chevronPoly(wx + 78, wy + 78, ribRad, 11, '#38A8FF', 2.6));
+    draw.push(chevronPoly(wx + 78, wy + 78, ribRad, 11, theme.primary, 2.6));
   } else if (pr.kind === 'trampoline') {
     const hot = now - pr.lastHit < 0.34;
-    key = `tramp|${mf}|${hot ? 1 : 0}|${pr.power > 1.1 ? 2 : 1}`;
+    key = `tramp|${mf}|${hot ? 1 : 0}|${pr.power > 1.1 ? 2 : 1}|st${pr.styleIdx}|f${failTick}`;
     if (!force && key === pr.lastKey) {
       if (posStr !== pr.lastPos) { pr.lastPos = posStr; setLayer(pr.slot, { x: lx, y: ly }); }
       return;
     }
     pr.lastDraw = now;
-    draw.push(`sprite ${n1((cw - 92) / 2)} ${n1(ch - 92)} 92 92 8 6 ${hot ? MORPH.TRAMPOLINE_BOUNCE : MORPH.TRAMPOLINE_IDLE} ${mf} 0`);
-    if (pr.power > 1.1) {
-      draw.push(`rect ${n1(cw / 2 - 22)} 0 44 16 8 #FF6B35`);
+    const rot = failing ? Math.round(Math.sin((pr.failUntil - now) * 30) * 14 * (pr.failDir || 1)) : 0;
+    // 底部折纸折痕底座垫与两侧蓄能折翼
+    draw.push(`line ${n1(cw * 0.16)} ${n1(ch - 5)} ${n1(cw * 0.84)} ${n1(ch - 5)} 2.6 ${theme.primary}`);
+    draw.push(`poly 1.8 ${theme.accent} 8 ${n1(ch - 14)} 18 ${n1(ch - 26)} 18 ${n1(ch - 10)}`);
+    draw.push(`poly 1.8 ${theme.accent} ${n1(cw - 8)} ${n1(ch - 14)} ${n1(cw - 18)} ${n1(ch - 26)} ${n1(cw - 18)} ${n1(ch - 10)}`);
+    draw.push(`sprite ${n1((cw - 92) / 2)} ${n1(ch - 96)} 92 92 8 6 ${hot ? MORPH.TRAMPOLINE_BOUNCE : MORPH.TRAMPOLINE_IDLE} ${mf} ${n1(degNorm(rot))}`);
+    if (failing) {
+      draw.push(`rect ${n1(cw / 2 - 24)} 0 48 16 8 #EF4444`);
+      draw.push(`text ${n1(cw / 2 - 22)} 1 44 14 10 c #FFFFFF ${pr.failTag || 'SLIP!'}`);
+    } else if (pr.power > 1.1) {
+      draw.push(chevronPoly(16, ch - 46, -Math.PI / 2, 10, '#F59E0B', 2.2));
+      draw.push(chevronPoly(cw - 16, ch - 46, -Math.PI / 2, 10, '#F59E0B', 2.2));
+      draw.push(`rect ${n1(cw / 2 - 22)} 0 44 16 8 ${theme.accent}`);
       draw.push(`text ${n1(cw / 2 - 20)} 1 40 14 10 c #FFFFFF MAX`);
     }
   } else if (pr.kind === 'ring') {
     const hot = now - pr.lastHit < 0.55;
-    key = `ring|${mf}|${hot ? 1 : 0}|${pr.combo}`;
+    const targeted = fxOn && !failing && now < (pr.targetedUntil || 0);
+    const tgtPulse = targeted ? Math.floor(now * 6) % 2 : 0;
+    key = `ring|${mf}|${hot ? 1 : 0}|${pr.combo}|st${pr.styleIdx}|t${tgtPulse}|f${failTick}`;
     if (!force && key === pr.lastKey) {
       if (posStr !== pr.lastPos) { pr.lastPos = posStr; setLayer(pr.slot, { x: lx, y: ly }); }
       return;
     }
     pr.lastDraw = now;
-    draw.push(`sprite ${n1((cw - 96) / 2)} ${n1(ch - 96)} 96 96 8 6 ${hot ? MORPH.HOOP_HIT : MORPH.HOOP} ${mf} 0`);
-    if (pr.combo > 0) {
-      draw.push(`rect ${n1(cw / 2 - 24)} 0 48 18 9 #FF6B35`);
+    const cxR = cw / 2, cyR = ch - 58;
+    const rot = failing ? Math.round(Math.sin((pr.failUntil - now) * 28) * 18 * (pr.failDir || 1)) : 0;
+    // 连击 >= 2 时底部悬垂双燕尾折纸彩带
+    if (pr.combo >= 2 && !failing) {
+      const sway = Math.sin(now * 5) * 4;
+      draw.push(`poly 2.4 ${theme.ribbonA} ${n1(cxR - 12)} ${n1(cyR + 36)} ${n1(cxR - 18 + sway)} ${n1(ch - 4)} ${n1(cxR - 10 + sway)} ${n1(ch - 10)} ${n1(cxR - 4 + sway)} ${n1(ch - 4)}`);
+      draw.push(`poly 2.4 ${theme.ribbonB} ${n1(cxR + 12)} ${n1(cyR + 36)} ${n1(cxR + 4 + sway)} ${n1(ch - 4)} ${n1(cxR + 12 + sway)} ${n1(ch - 10)} ${n1(cxR + 18 + sway)} ${n1(ch - 4)}`);
+    }
+    // 空中宠正在瞄准冲刺它时的外圈引导呼吸环
+    if (targeted) {
+      draw.push(`ring ${n1(cxR)} ${n1(cyR)} ${n1(tgtPulse ? 49 : 46)} 2.0 0.85 ${theme.primary}`);
+      drawStarDiamond(draw, cxR - 44, cyR, 4.2, theme.accent);
+      drawStarDiamond(draw, cxR + 44, cyR, 4.2, theme.accent);
+    }
+    if (failing) {
+      draw.push(`ring ${n1(cxR)} ${n1(cyR)} ${n1(47 + (failTick % 2) * 3)} 2.6 1 #EF4444`);
+    }
+    draw.push(`sprite ${n1(cxR - 48)} ${n1(cyR - 48)} 96 96 8 6 ${hot ? MORPH.HOOP_HIT : MORPH.HOOP} ${mf} ${n1(degNorm(rot))}`);
+    if (failing) {
+      draw.push(`rect ${n1(cw / 2 - 26)} 0 52 18 9 #EF4444`);
+      draw.push(`text ${n1(cw / 2 - 24)} 2 48 14 10 c #FFFFFF ${pr.failTag || 'MISS!'}`);
+    } else if (pr.combo > 0) {
+      const badgeCol = pr.combo >= 3 ? '#F59E0B' : theme.accent;
+      draw.push(`rect ${n1(cw / 2 - 24)} 0 48 18 9 ${badgeCol}`);
       draw.push(`text ${n1(cw / 2 - 22)} 2 44 14 11 c #FFFFFF x${pr.combo}`);
     }
   } else if (pr.kind === 'portal') {
@@ -1358,24 +1754,46 @@ function drawProp(pr, force = false) {
     }
     pr.lastDraw = now;
     const phase = Math.floor(now * 2.4) % 2;
-    const deg = Math.round(degNorm(now * 110) / 6) * 6;
-    key = `portal|${mf}|${phase}|${deg}`;
+    const deg = Math.round(degNorm(now * (failing ? -190 : 110)) / 6) * 6;
+    key = `portal|${mf}|${phase}|${deg}|st${pr.styleIdx}|f${failTick}`;
     if (!force && key === pr.lastKey) {
       if (posStr !== pr.lastPos) { pr.lastPos = posStr; setLayer(pr.slot, { x: lx, y: ly }); }
       return;
     }
-    draw.push(`sprite 1 1 104 104 8 6 ${MORPH.PORTAL[phase]} ${mf} ${n1(deg)}`);
+    const cxP = cw / 2, cyP = ch - 58;
+    const orbitCol = failing ? '#EF4444' : theme.primary;
+    draw.push(`ring ${n1(cxP)} ${n1(cyP)} 53 1.8 0.72 ${orbitCol}`);
+    if (fxOn) {
+      const oa = (deg * Math.PI) / 180;
+      drawStarDiamond(draw, clamp(cxP + Math.cos(oa) * 51, 8, cw - 8), clamp(cyP + Math.sin(oa) * 51, 8, ch - 8), 4.4, failing ? '#F87171' : theme.accent);
+      drawStarDiamond(draw, clamp(cxP - Math.cos(oa) * 51, 8, cw - 8), clamp(cyP - Math.sin(oa) * 51, 8, ch - 8), 3.6, theme.ribbonA);
+    }
+    draw.push(`sprite ${n1(cxP - 52)} ${n1(cyP - 52)} 104 104 8 6 ${MORPH.PORTAL[phase]} ${mf} ${n1(deg)}`);
+    if (failing) {
+      draw.push(`rect ${n1(cw / 2 - 26)} 0 52 16 8 #EF4444`);
+      draw.push(`text ${n1(cw / 2 - 24)} 1 48 14 10 c #FFFFFF ${pr.failTag || 'DIZZY!'}`);
+    }
   } else {
     const swayIdx = Math.floor(now * 1.4) % 2;
-    key = `balloon|${mf}|${swayIdx}|${pr.combo}`;
+    key = `balloon|${mf}|${swayIdx}|${pr.combo}|st${pr.styleIdx}|f${failTick}`;
     if (!force && key === pr.lastKey) {
       if (posStr !== pr.lastPos) { pr.lastPos = posStr; setLayer(pr.slot, { x: lx, y: ly }); }
       return;
     }
     pr.lastDraw = now;
-    draw.push(`sprite ${n1((cw - 92) / 2)} ${n1(ch - 92)} 92 92 8 6 ${MORPH.BALLOON[swayIdx]} ${mf} 0`);
-    if (pr.combo > 0) {
-      draw.push(`rect ${n1(cw / 2 - 24)} 0 48 18 9 #38A8FF`);
+    const cxB = cw / 2, cyB = ch - 66;
+    const rot = failing ? Math.round(Math.sin((pr.failUntil - now) * 24) * 20 * (pr.failDir || 1)) : 0;
+    // 吊篮下方随风轻摆的折纸小三角彩旗串
+    const tailSway = Math.sin(now * 3.4) * 5;
+    draw.push(`line ${n1(cxB)} ${n1(cyB + 36)} ${n1(cxB + tailSway)} ${n1(ch - 4)} 1.4 #94A3B8`);
+    draw.push(`poly 1.8 ${theme.ribbonA} ${n1(cxB + tailSway * 0.45)} ${n1(cyB + 42)} ${n1(cxB + tailSway * 0.45 + 10)} ${n1(cyB + 46)} ${n1(cxB + tailSway * 0.45)} ${n1(cyB + 50)} ${n1(cxB + tailSway * 0.45)} ${n1(cyB + 42)}`);
+    draw.push(`poly 1.8 ${theme.ribbonB} ${n1(cxB + tailSway * 0.8)} ${n1(cyB + 52)} ${n1(cxB + tailSway * 0.8 - 10)} ${n1(cyB + 56)} ${n1(cxB + tailSway * 0.8)} ${n1(cyB + 60)} ${n1(cxB + tailSway * 0.8)} ${n1(cyB + 52)}`);
+    draw.push(`sprite ${n1(cxB - 46)} ${n1(cyB - 46)} 92 92 8 6 ${MORPH.BALLOON[swayIdx]} ${mf} ${n1(degNorm(rot))}`);
+    if (failing) {
+      draw.push(`rect ${n1(cw / 2 - 28)} 0 56 18 9 #F59E0B`);
+      draw.push(`text ${n1(cw / 2 - 26)} 2 52 14 10 c #FFFFFF ${pr.failTag || 'BOING!'}`);
+    } else if (pr.combo > 0) {
+      draw.push(`rect ${n1(cw / 2 - 24)} 0 48 18 9 ${theme.primary}`);
       draw.push(`text ${n1(cw / 2 - 22)} 2 44 14 11 c #FFFFFF ★${pr.combo}`);
     }
   }
@@ -1614,7 +2032,7 @@ function drawRocketCharge(plane) {
   setLayer('aim', { x: +lx.toFixed(1), y: +ly.toFixed(1), w: rw, h: rh, hit: false, draw });
 }
 
-// ---------- 退出/取消拖拽自愈（PixPin 截图/失焦/切窗/超时彻底杜绝弹弓卡死） ----------
+// ---------- 退出/取消拖拽自愈（配合官方宿主截图丢捕获 220ms 补发 up，以及失焦/切窗/cancel 兼容兜底） ----------
 function cancelAimHold(p, resetLayer = false) {
   if (!p) return;
   const d = p.drag;
@@ -1767,7 +2185,14 @@ class Plane {
     // 百变形态专属状态与窄空间防卡死/防刷特效护栏
     this.tempMorphUntil = 0;
     this.revertForm = '';
-    this.nextAutoMorphAt = now + rand(28, 48);
+    this.morphedAt = now - rand(0, 8);
+    this.manualHoldUntil = 0;
+    this.prevAutoForm = '';
+    this.morphFoldStart = 0;
+    this.morphFoldDur = 0;
+    this.morphAutoFold = false;
+    this.groupCursor = { sky: 0, land: 0, stunt: 0 };
+    this.nextAutoMorphAt = now + 34 + idx * 12 + rand(0, 12);
     this.flatUntil = 0;
     this.flatByCapy = '';
     this.squashCd = 0;
@@ -1778,7 +2203,6 @@ class Plane {
     this.ignoreWinId = null;
     this.ignoreWinUntil = 0;
     this.winHopCount = 0;
-    this.heaveWinId = null;
     this.perchCd = 0;
     this.stuckCd = 0;
     this.stallAt = now;
@@ -1823,6 +2247,26 @@ class Plane {
     this.danceCd = 0;
     this.wheelCd = 0;
     this.ringCd = 0; this.portalCd = 0; this.capyBonkCd = 0; this.trampCd = 0;
+    this.crownUntil = 0;
+    this.lastPropKind = ''; this.lastPropAt = 0; this.fanComboCd = 0;
+    this.propGoal = null; this.propSeekCd = now + rand(1.4, 3.8);
+    this.ringSnagUntil = 0; this.ringSnagSlot = ''; this.ringSnagSide = 1;
+    this.fleetCd = 0;
+    this.lastTapAt = 0;
+    this.hoverCalmUntil = 0;
+    this.crabHoverPauseUntil = 0;
+    this.tapHoldUntil = 0;
+    this.pendingTapAct = '';
+    this.pendingTapAt = 0;
+    this.pendingTapVx = 0;
+    this.pendingTapVy = 0;
+    this.frogFlipUntil = 0;
+    this.craneBlessUntil = 0;
+    this.crabDanceUntil = 0;
+    this.shurikenCloneUntil = 0;
+    this.dragonPearlShowUntil = 0;
+    this.boatFishUntil = 0;
+    this.nextBoatFishAt = now + rand(18, 30);
     this.trail = [];
     this.trailDrawAt = 0;
     this.drag = null;
@@ -1875,6 +2319,19 @@ class Plane {
     this.stuckWinId = null;
     this.bombTarget = null;
     this.carpetMode = false;
+    this.crownUntil = 0;
+    this.propGoal = null;
+    this.ringSnagUntil = 0;
+    this.ringSnagSlot = '';
+    this.tapHoldUntil = 0;
+    this.pendingTapAct = '';
+    this.pendingTapAt = 0;
+    this.frogFlipUntil = 0;
+    this.craneBlessUntil = 0;
+    this.crabDanceUntil = 0;
+    this.shurikenCloneUntil = 0;
+    this.dragonPearlShowUntil = 0;
+    this.boatFishUntil = 0;
     this.trail.length = 0;
     this.dragonTrail.length = 0;
     this.dragonSpine.length = 0;
@@ -1898,7 +2355,7 @@ class Plane {
       this.y = floor - 96;
       this.vx = rand(-200, 200);
       this.vy = -rand(460, 620);
-      this.rocketEnd = now + 2.95;
+      this.rocketEnd = now + rand(3.8, 4.8);
     } else if (fromSide) {
       const left = Math.random() < 0.5;
       this.x = left ? 44 : space.w - 44;
@@ -1918,13 +2375,55 @@ class Plane {
     this.draw(true);
   }
 
+  // 判断当前是否适合执行混编自然自动变身（避开鼠标互动、特技、垂钓、手动选形锁定期与多宠扎堆）
+  canAutoMorph(minStay = 22) {
+    if (!isAutoMorph()) return false;
+    if (now < this.manualHoldUntil) return false;
+    if (now - this.morphedAt < minStay) return false;
+    if (planes.length >= 2 && now - lastGlobalAutoMorphAt < 8.0) return false;
+    if (this.mode === 'aim' || this.mode === 'respawn' || this.mode === 'flat' || this.mode === 'loop' || this.mode === 'stuck') return false;
+    if (this.perch?.kind === 'capy' || this.perch?.kind === 'capy_nose') return false;
+    if (this.curT > 0 && now - this.curT < 3.2) return false;
+    if (this.onFire || this.carpetMode || this.airdropTarget || this.bombTarget || this.returnActive) return false;
+    if (now < this.boatFishUntil || now < this.crabDanceUntil || now < this.craneBlessUntil || now < this.shurikenCloneUntil || now < this.dragonStuntUntil) return false;
+    return true;
+  }
+
+  // 智能挑选同生境自然形态（防 A->B->A 往返跳、优先补足场上缺席形态，自带同层 0.38s 折纸收折过渡）
+  autoMorphTo(candidates, morphOpts = {}) {
+    const valid = candidates.filter(f => f !== this.form && FORMS.includes(f));
+    if (!valid.length) return false;
+    const used = new Set(planes.filter(o => o !== this).map(o => o.form));
+    const fresh = valid.filter(f => f !== this.prevAutoForm && !used.has(f));
+    const noBack = valid.filter(f => f !== this.prevAutoForm);
+    const pick = fresh.length ? any(fresh) : (noBack.length ? any(noBack) : any(valid));
+    const oldForm = this.form;
+    this.prevAutoForm = oldForm;
+    lastGlobalAutoMorphAt = now;
+    this.morphTo(pick, { autoFold: true, silent: true, ...morphOpts });
+    return true;
+  }
+
   morphTo(newForm, opts = {}) {
     if (!FORMS.includes(newForm)) return;
     clearAimLayer(this.slot);
+    const prevForm = this.form;
     this.form = newForm;
     this.tempMorphUntil = opts.tempUntil || 0;
     this.revertForm = opts.revertForm || '';
-    this.nextAutoMorphAt = now + rand(30, 50);
+    this.morphedAt = now;
+    if (opts.manual) this.manualHoldUntil = now + rand(48, 65);
+    this.nextAutoMorphAt = now + rand(38, 56);
+    const wantFold = prevForm && prevForm !== newForm && !opts.keepHold && (opts.autoFold || !opts.silent);
+    if (wantFold) {
+      this.morphFoldStart = now;
+      this.morphFoldDur = opts.autoFold ? 0.38 : 0.26;
+      this.morphAutoFold = !!opts.autoFold;
+    } else {
+      this.morphFoldStart = 0;
+      this.morphFoldDur = 0;
+      this.morphAutoFold = false;
+    }
     this.perch = null;
     this.stuckWinId = null;
     this.bombTarget = null;
@@ -1942,6 +2441,20 @@ class Plane {
     this.crabBurstVel = 0;
     this.crabHover = null;
     this.dragonStuntUntil = 0;
+    this.propGoal = null;
+    this.ringSnagUntil = 0;
+    this.ringSnagSlot = '';
+    this.tapHoldUntil = 0;
+    this.pendingTapAct = '';
+    this.pendingTapAt = 0;
+    this.crabHoverPauseUntil = 0;
+    this.frogFlipUntil = 0;
+    this.craneBlessUntil = 0;
+    this.crabDanceUntil = 0;
+    this.shurikenCloneUntil = 0;
+    this.dragonPearlShowUntil = 0;
+    this.boatFishUntil = 0;
+    this.nextBoatFishAt = now + rand(18, 30);
     this.bfFollow = null;
     this.bfTarget = null;
     this.trail.length = 0;
@@ -2024,7 +2537,7 @@ class Plane {
       }
     } else if (newForm === 'rocket') {
       this.mode = 'glide';
-      this.rocketEnd = now + 2.95;
+      this.rocketEnd = now + rand(3.8, 4.8);
       this.vx = opts.vx ?? dir * rand(260, 400);
       this.vy = opts.vy ?? -460;
     }
@@ -2071,6 +2584,7 @@ class Plane {
   // 小船左右拍水荡波推力（点左侧向右大冲浪，点右侧向左大冲浪）
   splashBoatWave(clickX, clickY) {
     if (!space) return;
+    this.boatFishUntil = 0;
     const dx = this.x - clickX;
     const pushDir = Math.abs(dx) < 8 ? (this.boatDir || 1) : (dx > 0 ? 1 : -1);
     const distK = clamp(1.18 - Math.abs(dx) / 220, 0.72, 1.18);
@@ -2082,10 +2596,6 @@ class Plane {
     this.boatRockPhase = 0;
     const wy = clickY ?? (this.y + this.size * 0.26);
     spawnBurst('water_wave', clickX, wy, { dir: pushDir });
-    if (isHeavyChaos() && this.perch?.kind === 'win' && this.perch.id && now >= this.chaosHitCd) {
-      this.chaosHitCd = now + 0.85;
-      hitAppWindow(this.perch.id, 'shove', pushDir * 50, 14);
-    }
     // 若附近有卡皮巴拉或其他桌宠，同步广播浪花降温互动
     if (on('capy', '1')) {
       if (capyPeers.length) {
@@ -2103,6 +2613,7 @@ class Plane {
 
   // 螃蟹左右戳击亮钳极速横冲
   pokeCrabSide(clickX) {
+    this.crabDanceUntil = 0;
     const pushDir = clickX <= this.x ? 1 : -1;
     this.crabDir = pushDir;
     this.crabBurstVel = pushDir * 400;
@@ -2111,6 +2622,312 @@ class Plane {
     spawnBurst('stars', clickX, this.y);
     this.lastKey = '';
     this.draw(true);
+  }
+
+  // 帆船抛锚垂钓 / 提竿收鱼（同层纯矢量鱼竿与浮漂，0 额外图层、0 位图缓存桶）
+  toggleBoatFishing() {
+    if (!space || this.form !== 'boat' || this.mode !== 'sail') return;
+    if (now < this.boatFishUntil) {
+      this.reelInBoatFish();
+      return;
+    }
+    this.boatFishUntil = now + rand(5.8, 7.6);
+    this.boatWaveVel = 0;
+    this.boatBoostUntil = 0;
+    this.boatRockAmp = 3.5;
+    this.lastKey = '';
+    this.draw(true);
+  }
+
+  reelInBoatFish() {
+    this.boatFishUntil = 0;
+    this.nextBoatFishAt = now + rand(22, 34);
+    this.boatRockAmp = 10;
+    this.boatRockPhase = 0;
+    this.boatBoostUntil = now + 1.6;
+    this.boatWaveVel = this.boatDir * 220;
+    const catchX = this.x + this.boatDir * this.size * 0.56;
+    const catchY = this.y + this.size * 0.12;
+    spawnBurst('stars', catchX, catchY);
+    // 35% 概率钓上王牌折纸皇冠；若附近有卡皮巴拉则顺手甩出一颗新鲜橘子！
+    if (Math.random() < 0.35) {
+      this.crownUntil = Math.max(this.crownUntil, now + 14.0);
+    }
+    if (on('capy', '1') && capyPeers.length) {
+      const nearC = capyPeers.find(c => c.isTop && Math.hypot(c.cx - this.x, c.footY - this.y) < 300);
+      if (nearC) {
+        stats.airdrops++; markStats();
+        sendPeer('capybara', { t: 'drop_orange', x: Math.round(catchX), y: Math.round(catchY - 12), vx: Math.round(clamp((nearC.cx - catchX) * 1.4, -220, 220)), vy: -220 });
+      }
+    }
+    this.lastKey = '';
+    this.draw(true);
+  }
+
+  // 九大形态专属双击整活特技（< 0.36s 两次短点触发，零额外图层）
+  triggerDoubleClickTrick(clickX, clickY) {
+    if (!space) return;
+    const dir = this.vx >= 0 ? 1 : -1;
+    if (this.form === 'crane') {
+      const healed = healScarNear(this.x, this.y, 260);
+      this.craneBlessUntil = now + 4.2;
+      this.takeoff(dir * 260, -290);
+      spawnBurst('hearts', healed ? healed.x : this.x, healed ? healed.y : this.y);
+    } else if (this.form === 'dragon') {
+      this.dragonPearlShowUntil = now + 2.8;
+      this.dragonStuntUntil = now + 2.6;
+      this.dragonStuntDir = dir;
+      this.dragonStuntCenter = {
+        x: clamp(this.x, 190, space.w - 190),
+        y: clamp(this.y - 30, barTop(space) + 165, floorY(space) - 165),
+      };
+      this.takeoff(dir * 460, -140);
+      this.updateDragonSpine(0.016);
+      spawnBurst('stars', this.x, this.y);
+    } else if (this.form === 'frog') {
+      this.frogFlipUntil = now + 0.64;
+      this.frogChainJumps = 1;
+      this.frogLeapNow(this.frogFace * rand(210, 320), -rand(680, 820));
+      spawnBurst('stars', this.x, this.y);
+    } else if (this.form === 'boat') {
+      if (this.mode !== 'sail') {
+        this.mode = 'sail';
+        this.perch = this.perch || { kind: 'floor', l: this.size * 0.36, r: space.w - this.size * 0.36, y: floorY(space) - this.size * 0.26 };
+      }
+      this.toggleBoatFishing();
+    } else if (this.form === 'crab') {
+      if (this.mode !== 'walk') {
+        this.mode = 'walk';
+        this.perch = this.perch || { kind: 'floor', l: this.size * 0.36, r: space.w - this.size * 0.36, y: floorY(space) - this.size * 0.28 };
+      }
+      this.crabDanceUntil = now + 2.4;
+      this.crabSnapUntil = now + 2.4;
+      this.crabBurstVel = 0;
+      spawnBurst('stars', this.x, this.y - 12);
+    } else if (this.form === 'butterfly') {
+      this.takeoff(dir * 220, -280);
+      spawnBurst('hearts', this.x, this.y);
+      const mate = planes.find(o => o !== this && o.mode === 'glide');
+      if (mate) {
+        const dx = this.x - mate.x, dy = this.y - mate.y, d = Math.hypot(dx, dy) || 1;
+        mate.vx = clamp(mate.vx * 0.4 + (dx / d) * 280, -480, 480);
+        mate.vy = clamp(mate.vy * 0.4 + (dy / d) * 240 - 60, -420, 320);
+      }
+    } else if (this.form === 'shuriken') {
+      this.shurikenCloneUntil = now + 3.5;
+      this.ricochetsLeft = 5;
+      const a = Math.atan2(this.vy || -220, this.vx || dir * 820);
+      this.takeoff(Math.cos(a) * 1280, Math.sin(a) * 1280);
+      spawnBurst('impact', this.x, this.y, { ammo: 'slash' });
+    } else if (this.form === 'rocket') {
+      this.onFire = true;
+      this.fireUntil = now + 3.0;
+      this.rocketEnd = now + 1.85;
+      this.takeoff(rand(-120, 120), -760);
+      spawnBurst('firework', this.x, this.y + 14);
+    } else {
+      this.crumpleToBall(rand(-420, 420), -rand(320, 460));
+    }
+    this.lastKey = '';
+    this.draw(true);
+  }
+
+  // 小部件跨机关连携（4.5 秒内连续触发两款不同折纸小部件 -> 连击暴击 + 加冕 15 秒王牌折纸皇冠！）
+  recordPropCombo(kind, pr = null) {
+    if (this.lastPropKind && this.lastPropKind !== kind && (now - this.lastPropAt <= 4.5)) {
+      stats.ringScore += 35;
+      if (pr && typeof pr.combo === 'number') pr.combo += 1;
+      stats.bestCombo = Math.max(stats.bestCombo, (pr?.combo || 0) + 2);
+      markStats();
+      this.crownUntil = Math.max(this.crownUntil, now + 15.0);
+      this.lastKey = '';
+      spawnBurst('firework', this.x, this.y);
+      if (panelOpen) drawPanel();
+    }
+    this.lastPropKind = kind;
+    this.lastPropAt = now;
+  }
+
+  // 同插件自家折纸群像互撩（N <= 4 零 IPC、0 额外图层：抢纸团传球赛、青蛙跳山羊、螃蟹恶作剧夹纸、游龙护航与尾流推船）
+  tryFleetLink(dt) {
+    if (planes.length < 2 || !space) return;
+
+    // 1) 弹力纸团抢球 / 花式传球赛
+    if (this.mode === 'ball') {
+      for (const o of planes) {
+        if (o === this || o.mode === 'aim' || o.mode === 'respawn' || o.mode === 'ball' || o.mode === 'flat') continue;
+        if (now < o.fleetCd) continue;
+        if (Math.hypot(o.x - this.x, o.y - this.y) < o.size * 0.56 + 24) {
+          o.fleetCd = now + 0.75;
+          const pushDir = this.x >= o.x ? 1 : -1;
+          if (o.form === 'frog') {
+            o.frogFace = pushDir;
+            o.frogLeapNow(pushDir * rand(160, 240), -rand(360, 460));
+            this.vx = pushDir * rand(300, 460);
+            this.vy = -rand(480, 620);
+          } else if (o.form === 'crab') {
+            o.crabDir = pushDir;
+            o.crabSnapUntil = now + 0.85;
+            this.vx = pushDir * rand(340, 480);
+            this.vy = -rand(440, 560);
+          } else if (o.form === 'dragon') {
+            this.vx = (Math.cos(o.ang) || pushDir) * 560;
+            this.vy = -rand(380, 520);
+          } else if (o.form === 'boat') {
+            o.boatRockAmp = 12;
+            o.boatBoostUntil = now + 1.4;
+            this.vx = pushDir * rand(280, 420);
+            this.vy = -rand(440, 560);
+            spawnBurst('water_wave', o.x, o.y + o.size * 0.24, { dir: pushDir });
+          } else {
+            this.vx = pushDir * rand(320, 480);
+            this.vy = -rand(400, 540);
+          }
+          this.ballVolleys++;
+          stats.volleys++;
+          markStats();
+          this.ballUntil = Math.min(now + 8.5, Math.max(this.ballUntil, now + 3.6));
+          if (this.ballVolleys >= 3) {
+            o.crownUntil = Math.max(o.crownUntil, now + 14.0);
+            o.lastKey = '';
+          }
+          spawnBurst('stars', this.x, this.y);
+          if (panelOpen) drawPanel();
+          break;
+        }
+      }
+      return;
+    }
+
+    // 2) 青蛙跳山羊：腾空下落掠过其他地面伙伴背上时借力二段高跳！
+    if (this.form === 'frog' && this.mode === 'glide' && this.vy > 40 && now >= this.fleetCd) {
+      for (const o of planes) {
+        if (o === this || !(o.mode === 'perch' || o.mode === 'walk' || o.mode === 'sail')) continue;
+        if (Math.abs(this.x - o.x) < o.size * 0.46 && Math.abs(this.y - o.y) < o.size * 0.44) {
+          this.fleetCd = o.fleetCd = now + 2.2;
+          this.vy = -rand(520, 660);
+          this.vx = this.frogFace * rand(240, 360);
+          if (o.form === 'boat') o.boatRockAmp = 11;
+          else if (o.form === 'frog') o.frogCrouchUntil = now + 0.45;
+          else if (o.form === 'crab') o.crabSnapUntil = now + 0.7;
+          spawnBurst('stars', o.x, o.y - 10);
+          break;
+        }
+      }
+    }
+
+    // 3) 折纸螃蟹恶作剧夹纸：同平台巡逻碰见发呆的纸飞机或青蛙，亮钳冷不丁夹扁成薄纸片或吓得原地跳起！
+    if (this.form === 'crab' && this.mode === 'walk' && now >= this.fleetCd) {
+      for (const o of planes) {
+        if (o === this || o.mode !== 'perch' || o.perch?.kind === 'capy' || o.perch?.kind === 'capy_nose') continue;
+        if (o.form !== 'plane' && o.form !== 'frog') continue;
+        if (now < o.squashCd) continue;
+        if (Math.abs(o.y - this.y) < 28 && Math.abs(o.x - this.x) < this.size * 0.54) {
+          this.fleetCd = now + 5.5;
+          o.fleetCd = now + 3.5;
+          this.crabSnapUntil = now + 0.95;
+          this.crabDir = this.x < o.x ? -1 : 1;
+          if (Math.random() < 0.45) {
+            o.squashToFlatPaper('crab', 2.8);
+          } else {
+            if (o.form === 'frog') o.frogLeapNow((o.x >= this.x ? 1 : -1) * rand(220, 320), -rand(480, 620));
+            else o.takeoff((o.x >= this.x ? 1 : -1) * rand(260, 380), -rand(260, 360));
+            spawnBurst('stars', o.x, o.y - 8);
+          }
+          break;
+        }
+      }
+    }
+
+    // 4) 游龙领航护航（混编巡航时纸飞机/千纸鹤/蝴蝶柔和伴飞游龙侧后翼）
+    if (this.mode === 'glide' && (this.form === 'plane' || this.form === 'crane' || this.form === 'butterfly') && !isRampage() && !this.returnActive && !this.airdropTarget && !this.bombTarget && !(this.form === 'butterfly' && this.bfTarget)) {
+      const leadDragon = planes.find(o => o !== this && o.form === 'dragon' && o.mode === 'glide');
+      if (leadDragon) {
+        const side = this.idx % 2 === 1 ? 1 : -1;
+        const tx = leadDragon.x - Math.cos(leadDragon.ang) * 96 - Math.sin(leadDragon.ang) * (58 * side);
+        const ty = leadDragon.y - Math.sin(leadDragon.ang) * 96 + Math.cos(leadDragon.ang) * (58 * side);
+        const dx = tx - this.x, dy = ty - this.y, d = Math.hypot(dx, dy);
+        if (d > 54 && d < 420) {
+          this.vx += (dx / d) * 190 * dt;
+          this.vy += (dy / d) * 190 * dt;
+        }
+      }
+    }
+
+    // 5) 手里剑/火箭高速掠过帆船尾流鼓帆加速
+    if (this.mode === 'glide' && (this.form === 'shuriken' || this.form === 'rocket')) {
+      const spd = Math.hypot(this.vx, this.vy);
+      if (spd > 780) {
+        for (const o of planes) {
+          if (o === this || o.form !== 'boat' || o.mode !== 'sail' || now < o.fleetCd) continue;
+          if (Math.hypot(o.x - this.x, o.y - this.y) < 78) {
+            o.fleetCd = now + 2.0;
+            const pushDir = this.vx >= 0 ? 1 : -1;
+            o.boatDir = pushDir;
+            o.boatFishUntil = 0;
+            o.boatWaveVel = clamp(o.boatWaveVel + pushDir * 320, -680, 680);
+            o.boatBoostUntil = now + 2.0;
+            o.boatRockAmp = 12;
+            spawnBurst('water_wave', o.x, o.y + o.size * 0.24, { dir: pushDir });
+          }
+        }
+      }
+    }
+
+    // 6) 天空双机镜像交叉花式通场（纸飞机双向镜像回环；千纸鹤/蝴蝶相遇旋舞撒星心）
+    if (this.mode === 'glide' && (this.form === 'plane' || this.form === 'crane' || this.form === 'butterfly') && now >= this.fleetCd && now >= this.dizzyUntil && now >= this.tapHoldUntil) {
+      for (const o of planes) {
+        if (o.idx <= this.idx || o.mode !== 'glide' || now < o.fleetCd || now < o.dizzyUntil || now < o.tapHoldUntil) continue;
+        if (!(o.form === 'plane' || o.form === 'crane' || o.form === 'butterfly')) continue;
+        if (Math.hypot(o.x - this.x, o.y - this.y) < 70 && this.vx * o.vx < -15000) {
+          this.fleetCd = o.fleetCd = now + 4.8;
+          const mx = (this.x + o.x) * 0.5, my = (this.y + o.y) * 0.5;
+          if (this.form === 'plane' && o.form === 'plane' && Math.random() < 0.6) {
+            this.startLoop(this.vx >= 0 ? 1 : -1, false);
+            o.startLoop(o.vx >= 0 ? 1 : -1, false);
+            spawnBurst('stars', mx, my);
+          } else {
+            this.vy -= 140; o.vy -= 140;
+            spawnBurst('hearts', mx, my);
+          }
+          break;
+        }
+      }
+    }
+
+    // 7) 双帆船同水面并排鼓帆竞速激浪
+    if (this.form === 'boat' && this.mode === 'sail' && now >= this.fleetCd && now >= this.boatFishUntil) {
+      for (const o of planes) {
+        if (o.idx <= this.idx || o.form !== 'boat' || o.mode !== 'sail' || now < o.fleetCd || now < o.boatFishUntil) continue;
+        if (Math.abs(o.y - this.y) < 22 && Math.abs(o.x - this.x) < 76) {
+          this.fleetCd = o.fleetCd = now + 5.0;
+          this.boatBoostUntil = Math.max(this.boatBoostUntil, now + 2.1);
+          o.boatBoostUntil = Math.max(o.boatBoostUntil, now + 2.1);
+          this.boatRockAmp = Math.max(this.boatRockAmp, 10);
+          o.boatRockAmp = Math.max(o.boatRockAmp, 10);
+          this.boatWaveVel = clamp(this.boatWaveVel + this.boatDir * 220, -640, 640);
+          o.boatWaveVel = clamp(o.boatWaveVel + o.boatDir * 220, -640, 640);
+          spawnBurst('water_wave', (this.x + o.x) * 0.5, this.y + this.size * 0.24, { dir: 0 });
+          break;
+        }
+      }
+    }
+
+    // 8) 双螃蟹迎头相遇对钳比武弹开
+    if (this.form === 'crab' && this.mode === 'walk' && now >= this.fleetCd) {
+      for (const o of planes) {
+        if (o.idx <= this.idx || o.form !== 'crab' || o.mode !== 'walk' || now < o.fleetCd) continue;
+        if (Math.abs(o.y - this.y) < 22 && Math.abs(o.x - this.x) < 56 && (this.x - o.x) * this.crabDir < 0) {
+          this.fleetCd = o.fleetCd = now + 3.8;
+          const push = this.x >= o.x ? 1 : -1;
+          this.crabDir = push; o.crabDir = -push;
+          this.crabBurstVel = push * 320; o.crabBurstVel = -push * 320;
+          this.crabSnapUntil = now + 0.9; o.crabSnapUntil = now + 0.9;
+          spawnBurst('stars', (this.x + o.x) * 0.5, this.y - 10);
+          break;
+        }
+      }
+    }
   }
 
   takeoff(vx, vy, bubble = '') {
@@ -2151,11 +2968,24 @@ class Plane {
 
   unfoldFromBall() {
     this.mode = 'glide';
-    this.vx = (this.vx >= 0 ? 1 : -1) * rand(280, 420);
-    this.vy = -rand(210, 320);
+    const nvx = (this.vx >= 0 ? 1 : -1) * rand(280, 420);
+    const nvy = -rand(210, 320);
+    if (formPref() === 'party' && isAutoMorph() && now >= this.manualHoldUntil && Math.random() < 0.65) {
+      const nearFloor = space && this.y > floorY(space) - 135;
+      const pool = nearFloor
+        ? ['frog', 'crab', 'boat', 'plane', 'butterfly', 'crane']
+        : ['dragon', 'crane', 'butterfly', 'shuriken', 'plane'];
+      if (this.autoMorphTo(pool, { vx: nvx, vy: nvy })) {
+        spawnBurst('stars', this.x, this.y);
+        if (menuCtx.kind === 'pet' && menuCtx.slot === this.slot) refreshMenu();
+        return;
+      }
+    }
+    this.vx = nvx;
+    this.vy = nvy;
     this.ang = Math.atan2(this.vy, this.vx);
     if (this.form === 'shuriken') this.ricochetsLeft = 4;
-    if (this.form === 'rocket') this.rocketEnd = now + 2.6;
+    if (this.form === 'rocket') this.rocketEnd = now + rand(3.4, 4.4);
     this.lastKey = '';
     spawnBurst('stars', this.x, this.y);
     showTip(this.x, this.y - 24, L(`噗——展开变回${FORM_LABEL[this.form]()}！`, `Poof— unfolded into ${FORM_LABEL[this.form]()}!`), 1.8);
@@ -2212,26 +3042,58 @@ class Plane {
   }
 
   landOn(spot, x) {
-    if (this.form === 'plane' && isAutoMorph() && !isRampage() && !this.onFire) {
+    // 场景 1：飞行形态平稳降落水岸/窗口高台时顺势折成水陆系折纸
+    if (formPref() === 'party' && ['plane', 'crane', 'butterfly'].includes(this.form) && !isRampage() && this.canAutoMorph(16)) {
+      const isShore = spot.kind === 'dock' || spot.kind === 'floor';
+      const isWin = spot.kind === 'win';
+      if (isShore && Math.random() < 0.45) {
+        this.x = clamp(x ?? spot.x, spot.l, spot.r);
+        this.y = spot.y;
+        const picked = this.autoMorphTo(['boat', 'crab', 'frog'], { onSpot: { ...spot } });
+        if (picked) {
+          if (this.form === 'frog') {
+            this.mode = 'perch';
+            this.perch = { kind: spot.kind, id: spot.id ?? null, l: spot.l, r: spot.r, y: spot.y };
+            this.vx = 0; this.vy = 0;
+            this.frogJumpAt = now + rand(1.1, 2.0);
+            this.draw(true);
+          }
+          return;
+        }
+      } else if (isWin && Math.random() < 0.40) {
+        this.x = clamp(x ?? spot.x, spot.l, spot.r);
+        this.y = spot.y;
+        const winPool = (spot.r - spot.l >= 240) ? ['frog', 'crab', 'boat'] : ['frog', 'crab'];
+        const picked = this.autoMorphTo(winPool, { onSpot: { ...spot } });
+        if (picked) {
+          if (this.form === 'frog') {
+            this.mode = 'perch';
+            this.perch = { kind: spot.kind, id: spot.id ?? null, l: spot.l, r: spot.r, y: spot.y };
+            this.vx = 0; this.vy = 0;
+            this.winHopCount = 0;
+            this.frogJumpAt = now + rand(1.0, 1.8);
+            this.draw(true);
+          }
+          return;
+        }
+      }
+    } else if (formPref() === 'plane' && this.form === 'plane' && isAutoMorph() && !isRampage() && !this.onFire && now >= this.manualHoldUntil) {
       if ((spot.kind === 'dock' || spot.kind === 'floor') && Math.random() < 0.36) {
         this.x = clamp(x ?? spot.x, spot.l, spot.r);
         const pick = Math.random() < 0.58 ? 'boat' : 'crab';
-        this.morphTo(pick, { tempUntil: now + rand(10, 16), revertForm: 'plane', onSpot: { ...spot }, silent: true });
+        this.morphTo(pick, { tempUntil: now + rand(14, 22), revertForm: 'plane', onSpot: { ...spot }, autoFold: true, silent: true });
         return;
       }
       if (spot.kind === 'win' && Math.random() < 0.28) {
         this.x = clamp(x ?? spot.x, spot.l, spot.r);
         this.y = spot.y;
-        this.form = 'frog';
-        this.tempMorphUntil = now + rand(9, 14);
-        this.revertForm = 'plane';
+        this.morphTo('frog', { tempUntil: now + rand(14, 20), revertForm: 'plane', autoFold: true, silent: true });
         this.mode = 'perch';
         this.perch = { kind: spot.kind, id: spot.id ?? null, l: spot.l, r: spot.r, y: spot.y };
         this.vx = 0; this.vy = 0;
         this.winHopCount = 0;
         this.frogJumpAt = now + rand(0.9, 1.6);
         this.lastKey = '';
-        spawnBurst('stars', this.x, this.y);
         this.draw(true);
         return;
       }
@@ -2245,8 +3107,8 @@ class Plane {
     this.vx = this.form === 'boat' ? this.boatDir * this.boatSpd : (this.form === 'crab' ? this.crabDir * 88 : 0);
     this.vy = 0;
     this.ang = Math.abs(this.ang) > Math.PI / 2 ? Math.PI : 0;
-    this.perchUntil = now + rand(3.0, 5.2);
-    if (this.form === 'frog') this.frogJumpAt = now + (isHeavyChaos() && findLowPushableWindow() ? rand(0.70, 1.15) : rand(1.1, 2.1));
+    this.perchUntil = now + rand(3.0, 5.2) * circadianPerchMul();
+    if (this.form === 'frog') this.frogJumpAt = now + rand(1.1, 2.1) * circadianPerchMul();
     this.bombTarget = null;
     this.returnActive = false;
     this.trail.length = 0;
@@ -2276,6 +3138,147 @@ class Plane {
     if (panelOpen) drawPanel();
   }
 
+  rollPropFail(pr, baseRate) {
+    if (pr?.forceOutcome === 'fail') return true;
+    if (pr?.forceOutcome === 'pass') return false;
+    const rate = (now < this.crownUntil) ? baseRate * 0.45 : baseRate;
+    return Math.random() < rate;
+  }
+
+  // 模型按生境主动挑战桌面小部件（花环靶助跑穿环 / 气球追击 / 漩涡俯冲 / 风车借风）
+  seekProps(dt) {
+    if (!props.length || !space || this.mode !== 'glide') return;
+    if (now < this.dizzyUntil || now < this.ringSnagUntil || now < this.tapHoldUntil || now < this.hoverCalmUntil) return;
+    if (this.airdropTarget || this.bombTarget || this.returnActive || this.carpetMode) return;
+    if (this.curT > 0 && now - this.curT < 0.75) return;
+
+    const isSky = ['plane', 'crane', 'butterfly', 'dragon', 'shuriken'].includes(this.form);
+    const isHunter = ['plane', 'shuriken', 'rocket', 'dragon'].includes(this.form);
+
+    // 校验或清理既有目标
+    if (this.propGoal) {
+      const targetPr = props.find(pr => pr.slot === this.propGoal.slot && pr.kind === this.propGoal.kind);
+      if (!targetPr || now > this.propGoal.until || (targetPr.kind === 'balloon' && now < targetPr.respawnAt)) {
+        this.propGoal = null;
+      }
+    }
+
+    // 定时锁定场上小部件发起挑战（白天更积极，深夜放缓）
+    if (!this.propGoal && now >= this.propSeekCd) {
+      const freqK = dayPhase() === 'night' ? 1.55 : 1.0;
+      const ringPr = isSky ? props.find(pr => pr.kind === 'ring' && now > this.ringCd) : null;
+      const balPr = isHunter ? props.find(pr => pr.kind === 'balloon' && now >= pr.respawnAt && now > this.ringCd) : null;
+      const portPr = isSky ? props.find(pr => pr.kind === 'portal' && now > this.portalCd) : null;
+      const fanPr = (this.form === 'plane' || this.form === 'crane' || this.form === 'butterfly') ? props.find(pr => pr.kind === 'fan') : null;
+
+      if (ringPr && Math.random() < 0.78) {
+        this.propGoal = { slot: ringPr.slot, kind: 'ring', dir: this.x <= ringPr.x ? 1 : -1, until: now + 3.6 };
+        this.propSeekCd = now + rand(3.2, 5.8) * freqK;
+      } else if (balPr && Math.random() < 0.72) {
+        this.propGoal = { slot: balPr.slot, kind: 'balloon', dir: this.x <= balPr.x ? 1 : -1, until: now + 3.4 };
+        this.propSeekCd = now + rand(3.4, 6.2) * freqK;
+      } else if (portPr && Math.random() < 0.55) {
+        this.propGoal = { slot: portPr.slot, kind: 'portal', dir: this.x <= portPr.x ? 1 : -1, until: now + 3.2 };
+        this.propSeekCd = now + rand(5.5, 9.2) * freqK;
+      } else if (fanPr && Math.random() < 0.45) {
+        this.propGoal = { slot: fanPr.slot, kind: 'fan', dir: 1, until: now + 2.8 };
+        this.propSeekCd = now + rand(5.0, 8.5) * freqK;
+      } else {
+        this.propSeekCd = now + rand(2.4, 4.4) * freqK;
+      }
+    }
+
+    if (!this.propGoal) return;
+    const pr = props.find(k => k.slot === this.propGoal.slot);
+    if (!pr) { this.propGoal = null; return; }
+
+    let tx = pr.x, ty = pr.y;
+    if (pr.kind === 'ring') {
+      pr.targetedUntil = Math.max(pr.targetedUntil || 0, now + 0.65);
+      ty = pr.y + 8;
+      // 若离环心横向较远且高度落差大，先拉齐助跑高度再冲刺穿环
+      if (Math.abs(this.x - pr.x) > 135 && Math.abs(this.y - ty) > 60) {
+        tx = pr.x - this.propGoal.dir * 82;
+      }
+    } else if (pr.kind === 'fan') {
+      tx = pr.x + (pr.dir === 'right' ? 75 : (pr.dir === 'left' ? -75 : 0));
+      ty = pr.y + (pr.dir === 'up' ? -95 : (pr.dir === 'down' ? 95 : 0));
+    }
+
+    const dx = tx - this.x, dy = ty - this.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const pull = this.form === 'butterfly' ? 380 : (this.form === 'crane' ? 460 : 620);
+    this.vx += (dx / d) * pull * dt;
+    this.vy += (dy / d) * pull * dt;
+    // 临近花环中心线时平滑稳定纵向速度，让穿环轨迹利落漂亮
+    if (pr.kind === 'ring' && d < 120) {
+      this.vy += (ty - this.y) * 2.6 * dt;
+    }
+  }
+
+  // 穿花环失败喜剧整活：连击清零 + 花环撞歪摇晃 + 卡环扑腾 / 撞框弹晕 / 撞皱揉团
+  triggerRingFail(pr) {
+    pr.combo = 0;
+    pr.failUntil = now + 0.88;
+    pr.failDir = this.vx >= 0 ? 1 : -1;
+    const canSnag = ['plane', 'crane', 'butterfly', 'frog'].includes(this.form) && this.mode !== 'ball';
+    const doSnag = canSnag && (pr.forceOutcome === 'fail' ? (this.form === 'crane' || this.form === 'butterfly' || Math.random() < 0.48) : Math.random() < 0.42);
+    pr.failTag = doSnag ? L('卡住!', 'SNAG!') : 'MISS!';
+    pr.lastKey = '';
+    drawProp(pr, true);
+    this.propGoal = null;
+    this.propSeekCd = now + rand(4.5, 7.5);
+    this.dizzyUntil = now + 1.55;
+
+    if (doSnag) {
+      this.ringSnagUntil = now + 0.74;
+      this.ringSnagSlot = pr.slot;
+      this.ringSnagSide = this.x >= pr.x ? 1 : -1;
+      this.vx = 0; this.vy = 0;
+      this.x = pr.x + this.ringSnagSide * 26;
+      this.y = pr.y + 10;
+      this.lastKey = '';
+      spawnBurst('confetti', this.x, this.y, { stamp: isComic() ? L('卡住了!', 'STUCK!') : '' });
+      this.draw(true);
+      return;
+    }
+
+    const pushX = (this.x >= pr.x ? 1 : -1) * Math.max(210, Math.abs(this.vx) * 0.55);
+    if (this.form === 'plane' && this.mode !== 'ball') {
+      if (Math.hypot(this.vx, this.vy) > 520 || Math.random() < 0.5) {
+        this.crumpleToBall(pushX, -rand(160, 240));
+      } else {
+        this.crumpleUntil = now + 1.1;
+        this.vx = pushX;
+        this.vy = rand(120, 220);
+        this.ang = Math.atan2(this.vy, this.vx);
+        spawnBurst('confetti', pr.x, pr.y + 8, { stamp: isComic() ? L('咚!', 'BONK!') : '' });
+      }
+    } else if (this.form === 'shuriken') {
+      this.vx = pushX * 1.3;
+      this.vy = rand(-220, 260);
+      this.ricochetsLeft = Math.max(1, this.ricochetsLeft - 1);
+      spawnBurst('impact', pr.x, pr.y + 8, { ammo: 'slash' });
+    } else if (this.form === 'rocket') {
+      this.vx = pushX * 1.4;
+      this.vy = -rand(140, 260);
+      this.rocketEnd = Math.min(this.rocketEnd || (now + 0.55), now + 0.52);
+      spawnBurst('confetti', pr.x, pr.y + 8);
+    } else if (this.form === 'dragon') {
+      this.dragonStuntUntil = 0;
+      this.vx = pushX * 1.1;
+      this.vy = rand(-160, 180);
+      this.ang = Math.atan2(this.vy, this.vx);
+      spawnBurst('confetti', pr.x, pr.y + 8);
+    } else {
+      this.vx = pushX;
+      this.vy = rand(110, 210);
+      spawnBurst('confetti', pr.x, pr.y + 8);
+    }
+    this.lastKey = '';
+    this.draw(true);
+  }
+
   tryProps(dt) {
     for (const pr of props) {
       if (pr.kind === 'fan') {
@@ -2284,6 +3287,17 @@ class Plane {
         const inR = pr.dir === 'right' && this.x > pr.x && this.x - pr.x < 450 && Math.abs(this.y - pr.y) < 110;
         const inL = pr.dir === 'left' && this.x < pr.x && pr.x - this.x < 450 && Math.abs(this.y - pr.y) < 110;
         if (inUp || inDn || inR || inL) {
+          if (now >= this.fanComboCd) { this.fanComboCd = now + 1.4; this.recordPropCombo('fan', pr); }
+          // 逆风硬闯近风口偶发被狂风吹翻打转
+          if (this.mode === 'glide' && this.form === 'plane' && now >= this.dizzyUntil && Math.hypot(this.x - pr.x, this.y - pr.y) < 115) {
+            const against = (inR && this.vx < -220) || (inL && this.vx > 220);
+            if (against && this.rollPropFail(pr, 0.25)) {
+              this.dizzyUntil = now + 1.1;
+              this.startLoop(inR ? 1 : -1, false);
+              spawnBurst('wind', pr.x, pr.y, { dir: inR ? 1 : -1 });
+              continue;
+            }
+          }
           if (this.mode === 'sail') {
             this.boatBoostUntil = now + 1.8;
             if (inR) this.boatDir = 1;
@@ -2301,34 +3315,67 @@ class Plane {
           }
         }
       } else if (pr.kind === 'trampoline' && now > this.trampCd) {
-        if (Math.abs(this.x - pr.x) < 54 && Math.abs(this.y - (pr.y - 6)) < 48 && this.vy >= -40) {
-          this.trampCd = now + 0.45;
+        const dxT = Math.abs(this.x - pr.x);
+        if (dxT < 56 && Math.abs(this.y - (pr.y - 6)) < 48 && this.vy >= -40) {
+          this.trampCd = now + 0.55;
+          // 边缘踩偏或概率脚滑 -> 跳板歪斜 + 摔成薄纸片或翻滚晕眩！
+          const slipRate = dxT >= 36 ? 0.42 : 0.22;
+          if (this.mode !== 'ball' && this.rollPropFail(pr, slipRate)) {
+            pr.failUntil = now + 0.68;
+            pr.failDir = this.x >= pr.x ? 1 : -1;
+            pr.failTag = 'SLIP!';
+            pr.lastKey = '';
+            drawProp(pr, true);
+            this.propGoal = null;
+            this.dizzyUntil = now + 1.3;
+            if (['frog', 'crab', 'plane'].includes(this.form) && Math.abs(floorY(space) - this.y) < 110) {
+              this.squashToFlatPaper('trampoline_slip', 2.4);
+            } else {
+              this.takeoff(pr.failDir * rand(320, 460), -rand(210, 310));
+              spawnBurst('confetti', pr.x, pr.y - 10);
+            }
+            continue;
+          }
           pr.lastHit = now;
           drawProp(pr, true);
+          this.recordPropCombo('trampoline', pr);
           const launchV = clamp(780 * pr.power, 720, 1220);
           if (this.mode === 'ball') {
             this.vy = -launchV;
             this.vx = clamp(this.vx * 1.12 + rand(-140, 140), -720, 720);
             this.ballUntil = Math.max(this.ballUntil, now + 3.8);
           } else {
-            this.takeoff(clamp(this.vx * 1.15 || rand(-240, 240), -640, 640), -launchV);
+            // 若同时存在花环靶（例如「跳板冲环」机关赛道），跳板顺势朝花环方向给一点优雅抛物线助攻！
+            const pairedRing = props.find(o => o !== pr && o.kind === 'ring');
+            const aimVx = pairedRing ? clamp((pairedRing.x - this.x) * 1.25, -520, 520) : clamp(this.vx * 1.15 || rand(-240, 240), -640, 640);
+            this.takeoff(aimVx, -launchV);
             if (this.form === 'plane' && pr.power > 1.1) this.startLoop(this.vx >= 0 ? 1 : -1, false);
           }
           spawnBurst('stars', pr.x, pr.y - 16, { stamp: isComic() ? L('弹射!', 'BOING!') : '' });
-          showTip(pr.x, pr.y - 50, pr.power > 1.1 ? L('超级折纸弹簧！一飞冲天！', 'SUPER BOING! Sky-high launch!') : L('Duang！弹簧跳板高弹起飞！', 'Boing! Trampoline launch!'), 1.6);
         }
       } else if (pr.kind === 'ring' && now > this.ringCd) {
-        if (Math.hypot(this.x - pr.x, this.y - (pr.y + 10)) < 42) {
-          this.ringCd = now + 0.85;
-          const bonus = (this.form === 'shuriken' || this.form === 'dragon') ? 2 : 1;
+        const distR = Math.hypot(this.x - pr.x, this.y - (pr.y + 8));
+        if (distR < 54) {
+          this.ringCd = now + 0.92;
+          const failRate = distR >= 36 ? 0.42 : 0.24;
+          if (this.rollPropFail(pr, failRate)) {
+            this.triggerRingFail(pr);
+            continue;
+          }
+          this.propGoal = null;
+          this.propSeekCd = now + rand(3.2, 6.0);
+          const relayBonus = (planes.length >= 2 && now - lastFleetRingHitAt < 2.6) ? 1 : 0;
+          lastFleetRingHitAt = now;
+          const bonus = ((this.form === 'shuriken' || this.form === 'dragon') ? 2 : 1) + relayBonus;
           pr.combo = (now - pr.lastHit < 8.0) ? pr.combo + bonus : bonus;
           pr.lastHit = now;
+          pr.failUntil = 0;
           stats.ringScore += pr.combo * 10;
           stats.bestCombo = Math.max(stats.bestCombo, pr.combo);
           markStats();
           drawProp(pr, true);
-          spawnBurst('stars', pr.x, pr.y + 10, { stamp: isComic() ? `x${pr.combo}!` : '' });
-          showTip(pr.x, pr.y - 46, this.form === 'dragon' ? L(`游龙穿环！双倍连击 x${pr.combo}`, `Dragon hoop dash! x${pr.combo}`) : L(`完美穿环！连击 x${pr.combo}`, `Bullseye! Combo x${pr.combo}`), 2.0);
+          this.recordPropCombo('ring', pr);
+          spawnBurst('stars', pr.x, pr.y + 8, { stamp: isComic() ? `x${pr.combo}!` : '' });
           if (on('capy', '1')) {
             const ringMsg = { t: 'ring_bullseye', x: Math.round(pr.x), y: Math.round(pr.y), combo: pr.combo, ball: this.mode === 'ball' };
             sendPeer('capybara', ringMsg);
@@ -2337,16 +3384,39 @@ class Plane {
           if (panelOpen) drawPanel();
         }
       } else if (pr.kind === 'balloon' && now >= pr.respawnAt && now > this.ringCd) {
-        if (Math.hypot(this.x - pr.x, this.y - (pr.y + 4)) < 46) {
-          this.ringCd = now + 0.65;
+        const distB = Math.hypot(this.x - pr.x, this.y - (pr.y + 4));
+        if (distB < 48) {
+          this.ringCd = now + 0.70;
+          // 擦边未破受惊逃逸（手里剑/过载火焰除外，除非显式 forceOutcome === 'fail'）
+          const canMissBal = pr.forceOutcome === 'fail' || !(this.form === 'shuriken' || this.onFire);
+          if (canMissBal && this.rollPropFail(pr, distB >= 34 ? 0.38 : 0.24)) {
+            const dodgeDir = this.vx >= 0 ? 1 : -1;
+            pr.failUntil = now + 0.90;
+            pr.failDir = dodgeDir;
+            pr.failTag = 'BOING!';
+            pr.x = clamp(pr.x + dodgeDir * 72, 80, space.w - 80);
+            pr.lastKey = '';
+            drawProp(pr, true);
+            this.propGoal = null;
+            this.dizzyUntil = now + 1.25;
+            this.vx = -dodgeDir * Math.max(240, Math.abs(this.vx) * 0.65);
+            this.vy = -rand(120, 220);
+            this.ang = Math.atan2(this.vy, this.vx);
+            spawnBurst('confetti', pr.x, pr.y);
+            this.lastKey = '';
+            this.draw(true);
+            continue;
+          }
+          this.propGoal = null;
           const bonus = (this.form === 'shuriken' || this.form === 'rocket' || this.form === 'dragon') ? 2 : 1;
           pr.combo += bonus;
           pr.lastHit = now;
+          pr.failUntil = 0;
           stats.ringScore += 15 * bonus;
           stats.bestCombo = Math.max(stats.bestCombo, pr.combo);
           markStats();
+          this.recordPropCombo('balloon', pr);
           spawnBurst('firework', pr.x, pr.y, { stamp: isComic() ? L('爆星!', 'POP!') : '' });
-          showTip(pr.x, pr.y - 46, L(`击破折纸热气球！累计 ★${pr.combo}`, `Origami Balloon popped! ★${pr.combo}`), 1.9);
           setLayer(pr.slot, null);
           pr.respawnAt = now + 1.4;
           pr.x = clamp(rand(space.w * 0.16, space.w * 0.84), 80, space.w - 80);
@@ -2356,8 +3426,21 @@ class Plane {
           if (panelOpen) drawPanel();
         }
       } else if (pr.kind === 'portal' && now > this.portalCd) {
-        if (Math.hypot(this.x - pr.x, this.y - pr.y) < 42) {
-          this.portalCd = now + 1.15;
+        if (Math.hypot(this.x - pr.x, this.y - pr.y) < 44) {
+          this.portalCd = now + 1.2;
+          this.propGoal = null;
+          // 晕车反吐失败：漩涡逆转闪红，把折纸揉成冒金星的弹力纸团从侧面噗地吐出来！
+          if (this.mode !== 'ball' && this.rollPropFail(pr, 0.22)) {
+            pr.failUntil = now + 0.78;
+            pr.failTag = 'DIZZY!';
+            pr.lastKey = '';
+            drawProp(pr, true);
+            const spitDir = this.x >= pr.x ? 1 : -1;
+            this.dizzyUntil = now + 1.5;
+            this.crumpleToBall(spitDir * rand(380, 540), -rand(260, 380));
+            spawnBurst('warp', pr.x, pr.y);
+            continue;
+          }
           spawnBurst('warp', pr.x, pr.y);
           const outX = pr.x < space.w * 0.5 ? space.w - 90 : 90;
           const outY = clamp(space.h - pr.y, barTop(space) + 84, floorY(space) - 104);
@@ -2378,8 +3461,8 @@ class Plane {
               revertForm: formPref() === 'plane' ? 'plane' : '',
             });
           }
+          this.recordPropCombo('portal', pr);
           spawnBurst('warp', outX, outY, { stamp: isComic() ? L('跃迁!', 'WARP!') : '' });
-          showTip(outX, outY - 28, L(`折纸漩涡跃迁！${FORM_LABEL[this.form]()}喷出！`, `Vortex warp! ${FORM_LABEL[this.form]()} launch!`), 1.9);
           if (isChaos() && ['plane', 'shuriken', 'rocket', 'dragon'].includes(this.form)) {
             const bx = clamp(outX + dirX * rand(320, 560), 60, space.w - 60);
             const by = clamp(outY + rand(-60, 80), barTop(space) + 60, floorY(space) - 60);
@@ -2665,18 +3748,8 @@ class Plane {
     const power = clamp((spd - 400) / 1300 + (this.onFire || this.form === 'rocket' ? 0.52 : 0.28) + (heavy ? 0.25 : 0), 0.35, 1.65);
     addScar(winId, ix, iy, power, this.onFire || this.form === 'rocket', ammo);
     if (heavy) {
-      if (winId !== 'screen') {
-        if (this.onFire || this.form === 'rocket') {
-          // 过载火折纸 / 穿云火箭终结技：直接把目标应用窗口「轰塌」收进 Dock！
-          hitAppWindow(winId, 'collapse', this.vx, this.vy);
-        } else if (spd > 1450) {
-          safeShakeWindow(winId, this.vx, this.vy, 1.25, 'unmax');
-        } else {
-          safeShakeWindow(winId, this.vx, this.vy, 1.05, 'shove');
-        }
-        if (Math.random() < 0.55) {
-          addScar(winId, ix + rand(-26, 26), iy + rand(-18, 18), 0.7, false, Math.random() < 0.65 ? 'tape' : 'bite');
-        }
+      if (winId !== 'screen' && Math.random() < 0.55) {
+        addScar(winId, ix + rand(-26, 26), iy + rand(-18, 18), 0.7, false, Math.random() < 0.65 ? 'tape' : 'bite');
       }
       if ((this.onFire || spd > 1850) && Math.random() < 0.38) {
         spawnBurst('impact', ix, iy, { fire: true, ammo });
@@ -2734,13 +3807,6 @@ class Plane {
     const ammo = this.form === 'shuriken' ? 'slash' : (this.form === 'rocket' ? 'scorch' : resolveAmmoKind(this.onFire));
     const power = clamp((spd - 380) / 1350 + (heavy ? 0.22 : 0), 0.25, 1.55);
 
-    if (heavy && winId !== 'screen' && spd >= 420 && canChaosHit) {
-      this.chaosHitCd = now + 0.85;
-      if (this.onFire || this.form === 'rocket') hitAppWindow(winId, 'collapse', this.vx, this.vy);
-      else if (this.form === 'shuriken' && hitKind === 'win_side') hitAppWindow(winId, 'squeeze', nx * 38, 22);
-      else safeShakeWindow(winId, this.vx, this.vy, 1.0, 'shove');
-    }
-
     if (this.form === 'shuriken') {
       if (this.ricochetsLeft > 0) this.ricochetsLeft--;
       else if (hitKind === 'wall' || hitKind === 'bar' || hitKind === 'floor' || hitKind === 'dock') this.ricochetsLeft = 2;
@@ -2771,7 +3837,6 @@ class Plane {
       if (canChaosHit) {
         this.chaosHitCd = now + 0.85;
         addScar(winId, ix, iy, power + 0.35, this.onFire, ammo);
-        if (heavy && winId !== 'screen') safeShakeWindow(winId, this.vx, this.vy, 1.15, 'unmax');
       }
       if (canFx) { this.impactFxCd = now + 0.45; spawnBurst('pierce', ix, iy, { fire: this.onFire, ammo }); }
       this.vx *= 0.86; this.vy *= 0.86;
@@ -2852,58 +3917,6 @@ class Plane {
       return;
     }
 
-    const lowWin = findLowPushableWindow();
-    const lowEntry = lowWin ? winField.byId.get(lowWin.id) : null;
-    const botSeg = lowEntry?.visBotSegs?.slice().sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0] ?? null;
-    if (lowWin && botSeg) {
-      const frogs = planes.filter(o => o.form === 'frog' && o.mode !== 'respawn' && o.mode !== 'aim');
-      const rank = Math.max(0, frogs.indexOf(this));
-      const spanL = Math.max(56, botSeg[0] + 22);
-      const spanR = Math.min(space.w - 56, botSeg[1] - 22);
-      const slotX = spanR > spanL
-        ? clamp(spanL + (spanR - spanL) * ((rank + 0.8) / (frogs.length + 0.6)), spanL, spanR)
-        : clamp((botSeg[0] + botSeg[1]) * 0.5, 56, space.w - 56);
-      const onBottomBand = this.y >= Math.min(lowWin.y + lowWin.h - 40, floor - 140);
-      const underWinX = this.x >= botSeg[0] + 6 && this.x <= botSeg[1] - 6;
-      if (!onBottomBand) {
-        if (this.perch?.kind === 'win') {
-          this.ignoreWinId = this.perch.id;
-          this.ignoreWinUntil = now + 0.9;
-        }
-        const dx = slotX - this.x;
-        this.frogFace = dx >= 0 ? 1 : -1;
-        this.mode = 'glide'; this.perch = null; this.heaveWinId = lowWin.id;
-        this.vx = clamp(dx * 1.25, -480, 480);
-        this.vy = -260;
-        this.ang = Math.atan2(this.vy, this.vx);
-        this.lastKey = '';
-        this.notifyFrogLeap();
-        return;
-      }
-      if (!underWinX || Math.abs(this.x - slotX) > 105) {
-        const dx = slotX - this.x;
-        this.frogFace = dx >= 0 ? 1 : -1;
-        this.mode = 'glide'; this.perch = null; this.heaveWinId = lowWin.id;
-        this.vx = clamp(dx * 1.65, -520, 520);
-        this.vy = -rand(460, 580);
-      } else {
-        this.frogFace = slotX >= this.x ? 1 : -1;
-        this.mode = 'glide'; this.perch = null; this.heaveWinId = lowWin.id;
-        this.vx = clamp((slotX - this.x) * 1.8, -140, 140);
-        this.vy = -rand(720, 880);
-        frogs.forEach((ally, idx) => {
-          if (ally !== this && ally.mode === 'perch' && Math.abs(ally.x - lowWin.x - lowWin.w * 0.5) < lowWin.w * 0.55) {
-            ally.frogJumpAt = Math.min(ally.frogJumpAt, now + 0.08 + idx * 0.06);
-          }
-        });
-      }
-      this.ang = Math.atan2(this.vy, this.vx);
-      this.lastKey = '';
-      this.notifyFrogLeap();
-      return;
-    }
-    this.heaveWinId = null;
-
     if (this.perch?.kind === 'win' && (this.y < top + 210 || this.winHopCount >= 2)) {
       this.ignoreWinId = this.perch.id;
       this.ignoreWinUntil = now + 0.9;
@@ -2921,17 +3934,36 @@ class Plane {
 
     let targetX = this.x + this.frogFace * rand(140, 290);
     let targetY = this.y - rand(90, 210);
-    const cands = [];
-    for (const entry of winField.entries) {
-      const wn = entry.w;
-      if (Math.abs(wn.y - this.y) >= 340) continue;
-      const segs = exposedWinPerchSegments(wn, entry.idx, this.size * 0.36);
-      if (segs.length) cands.push({ wn, seg: any(segs) });
+    // 场上有弹簧跳板或低空花环靶时，青蛙主动朝机关蹦去挑战！
+    let aimedProp = false;
+    if (now >= this.propSeekCd && props.length) {
+      const trampPr = props.find(pr => pr.kind === 'trampoline' && Math.abs(pr.x - this.x) < 460 && Math.abs(pr.y - this.y) < 180);
+      const lowRing = props.find(pr => pr.kind === 'ring' && pr.y > floor - 320 && Math.abs(pr.x - this.x) < 260);
+      if (trampPr && Math.random() < 0.72) {
+        targetX = clamp(trampPr.x + rand(-24, 24), 60, space.w - 60);
+        targetY = trampPr.y - 14;
+        this.propSeekCd = now + rand(2.5, 4.5);
+        aimedProp = true;
+      } else if (lowRing && Math.random() < 0.55) {
+        targetX = clamp(lowRing.x, 60, space.w - 60);
+        targetY = lowRing.y;
+        this.propSeekCd = now + rand(3.5, 5.5);
+        aimedProp = true;
+      }
     }
-    if (cands.length && Math.random() < 0.65) {
-      const pick = any(cands);
-      targetX = clamp(rand(pick.seg[0], pick.seg[1]), 60, space.w - 60);
-      targetY = pick.wn.y - this.size * 0.22;
+    if (!aimedProp) {
+      const cands = [];
+      for (const entry of winField.entries) {
+        const wn = entry.w;
+        if (Math.abs(wn.y - this.y) >= 340) continue;
+        const segs = exposedWinPerchSegments(wn, entry.idx, this.size * 0.36);
+        if (segs.length) cands.push({ wn, seg: any(segs) });
+      }
+      if (cands.length && Math.random() < 0.65) {
+        const pick = any(cands);
+        targetX = clamp(rand(pick.seg[0], pick.seg[1]), 60, space.w - 60);
+        targetY = pick.wn.y - this.size * 0.22;
+      }
     }
     const dx = targetX - this.x;
     this.frogFace = dx >= 0 ? 1 : -1;
@@ -2942,6 +3974,18 @@ class Plane {
     this.vy = -clamp(Math.max(460, Math.abs(targetY - this.y) * 2.2 + 320), 460, 820);
     this.ang = Math.atan2(this.vy, this.vx);
     this.lastKey = '';
+    // 双青蛙追逐竞跳接力：唤起附近同平台伙伴 0.18s 后跟跳！
+    if (planes.length >= 2) {
+      for (const o of planes) {
+        if (o === this || o.form !== 'frog' || o.mode !== 'perch' || now < o.fleetCd) continue;
+        if (Math.abs(o.y - this.y) < 32 && Math.abs(o.x - this.x) < 260 && Math.random() < 0.65) {
+          o.fleetCd = now + 4.2;
+          o.frogFace = this.frogFace;
+          o.frogJumpAt = Math.min(o.frogJumpAt, now + 0.18);
+          break;
+        }
+      }
+    }
     this.notifyFrogLeap();
   }
 
@@ -2949,9 +3993,14 @@ class Plane {
     if (formPref() === 'rocket') {
       showTip(this.x, this.y - 26, L('高空折纸礼花绽放！稍等折出下一枚火箭…', 'Origami firework! Folding next rocket…'), 2.1);
       this.destroyAndRespawn('firework', L('礼花!', 'BOOM!'), 2.6, 3.6);
+    } else if (formPref() === 'party' && !this.revertForm) {
+      spawnBurst('firework', this.x, this.y, { stamp: isComic() ? L('礼花!', 'BOOM!') : '' });
+      if (!this.autoMorphTo(['butterfly', 'crane', 'plane'], { vx: rand(-260, 260), vy: -110 })) {
+        this.morphTo('butterfly', { vx: rand(-260, 260), vy: -110, autoFold: true, silent: true });
+      }
     } else {
       spawnBurst('firework', this.x, this.y, { stamp: isComic() ? L('礼花!', 'BOOM!') : '' });
-      this.morphTo(this.revertForm || 'plane', { vx: rand(-320, 320), vy: -140, silent: true });
+      this.morphTo(this.revertForm || 'plane', { vx: rand(-320, 320), vy: -140, autoFold: true, silent: true });
       showTip(this.x, this.y - 28, L('穿云礼花绽放！折回纸飞机飘落～', 'Firework bloom! Gliding back~'), 2.0);
     }
   }
@@ -3013,18 +4062,79 @@ class Plane {
       return (this.flatUntil - now < 1.12) ? 32 : 260;
     }
 
-    // 混编模式下定时自然重折变换（仅在未互动、非戴帽的平稳巡航/停栖态触发）
-    if (formPref() === 'party' && isAutoMorph() && now >= this.nextAutoMorphAt && this.mode !== 'ball' && this.mode !== 'loop' && this.perch?.kind !== 'capy' && this.perch?.kind !== 'capy_nose' && !(this.curT > 0 && now - this.curT < 2.2)) {
-      this.nextAutoMorphAt = now + rand(32, 52);
-      const used = new Set(planes.map(o => o.form));
+    // 穿花环失败「卡环扑腾」喜剧态：在花环边缘高频扑腾 0.74s 后灰溜溜脱落！
+    if (this.ringSnagUntil > 0) {
+      const snagPr = props.find(k => k.slot === this.ringSnagSlot && k.kind === 'ring');
+      if (!snagPr || now >= this.ringSnagUntil) {
+        const side = this.ringSnagSide || 1;
+        this.ringSnagUntil = 0;
+        this.ringSnagSlot = '';
+        this.vx = -side * rand(140, 220);
+        this.vy = rand(120, 210);
+        this.ang = Math.atan2(this.vy, this.vx);
+        this.lastKey = '';
+        this.draw(true);
+        return motionMs(true);
+      }
+      this.x = clamp(snagPr.x + this.ringSnagSide * 26 + Math.sin(now * 46) * 3.5, half, space.w - half);
+      this.y = clamp(snagPr.y + 10 + Math.cos(now * 52) * 3.0, top + half, floor - half);
+      this.ang = Math.sin(now * 38) * 0.45 + (this.ringSnagSide > 0 ? Math.PI : 0);
+      this.draw(true);
+      return 32;
+    }
+
+    // 第 1 次短点后的待双击驻留到期：若用户未在 0.38~0.44s 内点第 2 下，平滑衔接单击轻反馈
+    if (this.pendingTapAct && now >= this.pendingTapAt) {
+      const act = this.pendingTapAct;
+      this.pendingTapAct = '';
+      this.pendingTapAt = 0;
+      this.tapHoldUntil = 0;
+      if (act === 'frog_hop' && this.form === 'frog') {
+        this.frogLeapNow(this.pendingTapVx || (this.frogFace * 210), this.pendingTapVy || -480);
+        spawnBurst('stars', this.x, this.y + this.size * 0.22);
+        return motionMs(true);
+      }
+      if (act === 'shuriken_dash' && this.form === 'shuriken') {
+        const a = this.ang;
+        this.ricochetsLeft = Math.max(this.ricochetsLeft, 4);
+        this.takeoff(Math.cos(a) * 980, Math.sin(a) * 980);
+        return motionMs(true);
+      }
+      if (act === 'rocket_boost' && this.form === 'rocket') {
+        this.rocketEnd = now + 2.0;
+        this.takeoff(rand(-90, 90), -660);
+        spawnBurst('stars', this.x, this.y + 16);
+        return motionMs(true);
+      }
+      if (act === 'air_resume') {
+        const dir = this.vx >= 0 ? 1 : -1;
+        this.vx = this.pendingTapVx || dir * 240;
+        this.vy = this.pendingTapVy || -90;
+        this.ang = Math.atan2(this.vy, this.vx);
+      }
+    }
+
+    // 混编模式下无情境触发时的温和同生境兜底轮换（38..56s，多宠错峰 >= 8s，半空绝不变水陆宠！）
+    if (formPref() === 'party' && now >= this.nextAutoMorphAt && this.canAutoMorph(28)) {
+      this.nextAutoMorphAt = now + rand(38, 56);
       const grounded = this.mode === 'perch' || this.mode === 'sail' || this.mode === 'walk';
-      const pool = grounded
-        ? ['frog', 'boat', 'crab', 'plane', 'dragon', 'butterfly', 'crane']
-        : ['plane', 'dragon', 'butterfly', 'crane', 'shuriken', 'rocket', 'frog'];
-      const cands = pool.filter(f => f !== this.form && !used.has(f));
-      const nextF = cands.length ? any(cands) : any(pool.filter(f => f !== this.form));
-      const keepSpot = grounded && this.perch && (nextF === 'boat' || nextF === 'crab') ? { ...this.perch } : null;
-      this.morphTo(nextF, { onSpot: keepSpot });
+      if (grounded) {
+        const takeWing = Math.random() < 0.45;
+        const pool = takeWing ? ['crane', 'butterfly', 'plane', 'dragon'] : ['frog', 'boat', 'crab'];
+        const keepSpot = !takeWing && this.perch ? { ...this.perch } : null;
+        this.autoMorphTo(pool, takeWing ? { vx: (this.vx >= 0 ? 1 : -1) * rand(210, 310), vy: -240 } : { onSpot: keepSpot });
+        if (!takeWing && this.form === 'frog' && keepSpot) {
+          this.mode = 'perch';
+          this.perch = { ...keepSpot };
+          this.vx = 0; this.vy = 0;
+          this.frogJumpAt = now + rand(1.1, 2.0);
+          this.draw(true);
+        }
+      } else {
+        const airPool = ['plane', 'dragon', 'butterfly', 'crane', 'shuriken', ...(Math.random() < 0.32 ? ['rocket'] : [])];
+        const keepVx = Math.abs(this.vx) > 90 ? this.vx : (this.vx >= 0 ? 1 : -1) * 260;
+        this.autoMorphTo(airPool, { vx: keepVx, vy: clamp(this.vy, -240, 120) });
+      }
       return motionMs();
     }
 
@@ -3076,7 +4186,26 @@ class Plane {
         curL = wb.l; curR = wb.r; curY = wn.y - this.size * 0.22;
       }
       const boosted = now < this.boatBoostUntil;
-      const targetSpd = boosted ? 185 : 74;
+      if (this.boatFishUntil <= 0 && !boosted && Math.abs(this.boatWaveVel) < 12 && !this.boatHasOrange && now >= this.nextBoatFishAt && (p?.kind === 'win' || p?.kind === 'dock')) {
+        this.boatFishUntil = now + rand(5.5, 7.5);
+        this.boatRockAmp = 2.5;
+        this.lastKey = '';
+      }
+      if (this.boatFishUntil > 0) {
+        if (now >= this.boatFishUntil) {
+          this.reelInBoatFish();
+          return motionMs(true);
+        }
+        this.x = clamp(this.x, curL, curR);
+        this.y = curY;
+        this.vx = 0; this.vy = 0;
+        this.tryProps(dt);
+        this.tryCapybaraLink(dt);
+        this.tryFleetLink(dt);
+        this.draw(false);
+        return (this.boatFishUntil - now < 0.9) ? 95 : 240;
+      }
+      const targetSpd = (boosted ? 185 : 74) * circadianSpeedMul();
       this.boatSpd += (targetSpd - this.boatSpd) * Math.min(1, dt * 3.2);
       // 拍水浪涌速度平滑衰减，确保点一下能大幅滑行 240–420px
       if (Math.abs(this.boatWaveVel) > 4) {
@@ -3090,9 +4219,10 @@ class Plane {
       } else {
         this.boatRockAmp = 0;
       }
-      const totalVx = this.boatDir * this.boatSpd + this.boatWaveVel;
+      const tapPauseBoat = now < this.tapHoldUntil;
+      const totalVx = tapPauseBoat ? 0 : (this.boatDir * this.boatSpd + this.boatWaveVel);
       if (Math.abs(totalVx) > 20) this.boatDir = totalVx >= 0 ? 1 : -1;
-      this.x += totalVx * dt;
+      this.x = clamp(this.x + totalVx * dt, curL, curR);
       this.y = curY;
       this.vx = totalVx; this.vy = 0;
       stats.distM += (Math.abs(totalVx) * dt) / 140;
@@ -3107,6 +4237,10 @@ class Plane {
       }
 
       if (this.x <= curL || this.x >= curR) {
+        if (formPref() === 'party' && this.canAutoMorph(24) && Math.random() < 0.34) {
+          this.autoMorphTo(['crane', 'plane', 'butterfly', 'dragon'], { vx: this.boatDir * rand(250, 340), vy: -290 });
+          return motionMs(true);
+        }
         if ((boosted || Math.abs(this.boatWaveVel) > 180) && p?.kind === 'win') {
           this.mode = 'glide'; this.perch = null;
           this.vx = this.boatDir * Math.max(340, Math.abs(totalVx)); this.vy = -310;
@@ -3118,7 +4252,9 @@ class Plane {
       }
       this.tryProps(dt);
       this.tryCapybaraLink(dt);
+      this.tryFleetLink(dt);
       this.draw(false);
+      if (this.morphFoldDur > 0 && now < this.morphFoldStart + this.morphFoldDur) return 32;
       return motionMs(Math.abs(this.boatWaveVel) > 60 || this.boatRockAmp > 2);
     }
 
@@ -3147,16 +4283,35 @@ class Plane {
           this.chaosHitCd = now + 0.9;
           this.crabSnapUntil = now + 0.65;
           addScar(wn.id, this.x, wn.y + 4, 0.55, false, 'bite');
-          if (isHeavyChaos()) hitAppWindow(wn.id, 'squeeze', this.crabDir * 44, 28);
           spawnBurst('confetti', this.x, wn.y);
         }
       }
       const snapping = now < this.crabSnapUntil;
       const dodging = now < this.crabDodgeUntil;
+      if (now < this.crabDanceUntil) {
+        const danceVx = Math.sin(now * 14) * 145;
+        this.x = clamp(this.x + danceVx * dt, curL, curR);
+        this.y = curY;
+        this.vx = danceVx; this.vy = 0;
+        this.tryProps(dt);
+        this.tryCapybaraLink(dt);
+        this.tryFleetLink(dt);
+        this.draw(false);
+        return motionMs(true);
+      }
       if (Math.abs(this.crabBurstVel) > 6) this.crabBurstVel *= Math.exp(-dt * 2.8);
       else this.crabBurstVel = 0;
-      const baseSpd = dodging ? 215 : (snapping ? 48 : 96);
-      const totalVx = this.crabDir * baseSpd + this.crabBurstVel;
+      // 鼠标慢移欲点或第 1 次短点待双击时驻足原地，不溜走；场上有同层跳板时主动朝跳板横行
+      const crabPaused = now < this.tapHoldUntil || now < this.crabHoverPauseUntil;
+      if (!crabPaused && !dodging && props.length && now >= this.propSeekCd) {
+        const trampPr = props.find(pr => pr.kind === 'trampoline' && Math.abs(pr.y - curY) < 70 && Math.abs(pr.x - this.x) < 360 && Math.abs(pr.x - this.x) > 36);
+        if (trampPr) {
+          this.crabDir = trampPr.x >= this.x ? 1 : -1;
+          this.propSeekCd = now + 1.8;
+        }
+      }
+      const baseSpd = crabPaused ? 0 : ((dodging ? 215 : (snapping ? 48 : 96)) * circadianSpeedMul());
+      const totalVx = crabPaused ? 0 : (this.crabDir * baseSpd + this.crabBurstVel);
       this.x += totalVx * dt;
       this.y = curY;
       this.vx = totalVx; this.vy = 0;
@@ -3172,7 +4327,7 @@ class Plane {
       if (isHeavyChaos() && (!p || p.kind !== 'win') && now >= this.crabSnipAt && now >= this.chaosHitCd) {
         for (const entry of winField.entries) {
           const wn = entry.w;
-          if (!isFloatingAppWin(wn) || wn.y + wn.h < this.y - 75 || wn.y > this.y + 30) continue;
+          if (wn.w < 220 || wn.h < 150 || wn.y + wn.h < this.y - 75 || wn.y > this.y + 30) continue;
           const probeY = clamp(this.y - 16, wn.y + 14, wn.y + wn.h - 14);
           const nearL = Math.abs(this.x - wn.x) < 42 && this.crabDir > 0 && !!segContains(entry.visLeftSegs, probeY, 18);
           const nearR = Math.abs(this.x - (wn.x + wn.w)) < 42 && this.crabDir < 0 && !!segContains(entry.visRightSegs, probeY, 18);
@@ -3180,7 +4335,6 @@ class Plane {
             this.crabSnipAt = now + rand(2.4, 3.8);
             this.chaosHitCd = now + 0.9;
             this.crabSnapUntil = now + 0.7;
-            hitAppWindow(wn.id, 'shove', this.crabDir * 56, -18);
             addScar(wn.id, nearL ? wn.x + 8 : wn.x + wn.w - 8, Math.min(wn.y + wn.h - 14, this.y), 0.5, false, 'bite');
             spawnBurst('stars', this.x, this.y - 10);
             break;
@@ -3192,6 +4346,10 @@ class Plane {
         this.x = clamp(this.x, curL, curR);
         this.crabDir *= -1;
         this.crabBurstVel = -this.crabBurstVel * 0.4;
+        if (formPref() === 'party' && this.canAutoMorph(24) && Math.random() < 0.35) {
+          this.autoMorphTo(['plane', 'crane', 'butterfly', 'shuriken'], { vx: this.crabDir * rand(240, 340), vy: -320 });
+          return motionMs(true);
+        }
         if (Math.random() < 0.22 && p?.kind !== 'win') {
           this.takeoff(this.crabDir * rand(180, 280), -rand(440, 580));
           return motionMs();
@@ -3199,12 +4357,24 @@ class Plane {
       }
       this.tryProps(dt);
       this.tryCapybaraLink(dt);
+      this.tryFleetLink(dt);
       this.draw(false);
+      if (this.morphFoldDur > 0 && now < this.morphFoldStart + this.morphFoldDur) return 32;
       return motionMs(Math.abs(this.crabBurstVel) > 40);
     }
 
-    // 停栖态（普通飞机 / 千纸鹤 / 跳跳蛙 / 折纸蝴蝶 / 将军帽）
+    // 停栖态（普通飞机 / 千纸鹤 / 跳跳蛙 / 折纸蝴蝶 / 将军帽 / 灵动岛边缘）
     if (this.mode === 'perch') {
+      if (this.perch?.kind === 'island') {
+        if (!space.island || space.island.open) {
+          this.takeoff((this.perch.side || 1) * rand(150, 240), rand(80, 160));
+          return motionMs();
+        }
+        const isl = space.island;
+        const side = this.perch.side || 1;
+        this.x = clamp(isl.x + (side > 0 ? isl.w - 10 : 10), half, space.w - half);
+        this.y = isl.y + isl.h + this.size * 0.12;
+      }
       if (this.perch?.kind === 'dock' && (!space.dock || space.dock.pos !== 0)) {
         this.takeoff(rand(-180, 180), -180);
         return motionMs();
@@ -3227,6 +4397,10 @@ class Plane {
         }
         if (now >= this.frogJumpAt) { this.frogLeapNow(); return motionMs(); }
         this.draw(false);
+        if (this.pendingTapAct && this.pendingTapAt > now) {
+          return clamp(Math.ceil((this.pendingTapAt - now) * 1000), 16, 60);
+        }
+        if (this.morphFoldDur > 0 && now < this.morphFoldStart + this.morphFoldDur) return 32;
         return (this.frogJumpAt - now < 0.45) ? 60 : 320;
       }
       if (isRampage() && this.perch?.kind !== 'capy' && this.perch?.kind !== 'capy_nose' && now > this.perchUntil - 4) {
@@ -3238,6 +4412,7 @@ class Plane {
         return motionMs();
       }
       this.draw(false);
+      if (this.morphFoldDur > 0 && now < this.morphFoldStart + this.morphFoldDur) return 32;
       return this.perch?.kind === 'capy_nose' ? 220 : 680;
     }
 
@@ -3267,7 +4442,6 @@ class Plane {
           if (isChaos() && Math.abs(this.vy) > 380 && now >= this.chaosHitCd) {
             this.chaosHitCd = now + 0.85;
             addScar(w.id, this.x, w.y, 0.38, false);
-            if (isHeavyChaos()) safeShakeWindow(w.id, this.vx, 220, 0.65);
           }
           break;
         }
@@ -3285,6 +4459,7 @@ class Plane {
       }
       this.tryProps(dt);
       this.tryCapybaraLink(dt);
+      this.tryFleetLink(dt);
       this.draw(false);
       return motionMs();
     }
@@ -3314,8 +4489,21 @@ class Plane {
       return 120;
     }
 
+    // 飞行形态第 1 次短点后的待双击原地微悬停（0.44s 内稳稳留在指针下等第 2 次点击！）
+    if (now < this.tapHoldUntil) {
+      this.vx *= Math.exp(-dt * 10);
+      this.vy *= Math.exp(-dt * 10);
+      this.x = clamp(this.x + this.vx * dt, half, space.w - half);
+      this.y = clamp(this.y + (this.vy + Math.sin(now * 10) * 14) * dt, top + half, floor - half);
+      if (this.form === 'dragon') this.updateDragonSpine(dt);
+      this.draw(this.form === 'shuriken' || this.form === 'rocket');
+      return 24;
+    }
+
+    const daySpdK = circadianSpeedMul();
+
     if (this.form === 'dragon') {
-      // 折纸游龙「盘龙特技」或「舞龙戏珠」物理：大弧度惯性转向 + 点击安全半径盘龙绕珠 + 绝不吹风！
+      // 折纸游龙「盘龙特技」或「舞龙戏珠」物理：慢移准备点击时温顺悬停不逃跑，移动逗引时盘龙绕珠！
       const inStunt = now < this.dragonStuntUntil && this.dragonStuntCenter;
       const hasPearl = !inStunt && mousePlayMode() !== 'off' && this.curT > 0 && (now - this.curT < 0.55);
       if (inStunt) {
@@ -3341,36 +4529,45 @@ class Plane {
         const my = clamp(this.curY + this.curVy * lead, top + 28, floor - 28);
         const dx = mx - this.x, dy = my - this.y, d = Math.hypot(dx, dy) || 1;
         const cSpd = Math.hypot(this.curVx, this.curVy);
-        const cross = this.vx * dy - this.vy * dx;
-        if (Math.abs(cross) > 900) this.orbitSign = cross >= 0 ? 1 : -1;
+        // 指针慢移靠近龙头准备点击或刚进入图层 -> 温顺减速悬停，绝不往外推开！
+        if ((cSpd < 250 && d < 92) || now < this.hoverCalmUntil || (now - this.lastTapAt < 0.55)) {
+          this.vx *= Math.exp(-dt * 5.2);
+          this.vy *= Math.exp(-dt * 5.2);
+          if (Math.hypot(this.vx, this.vy) < 32) {
+            this.vx = Math.cos(this.ang) * 32;
+            this.vy = Math.sin(this.ang) * 32;
+          }
+        } else {
+          const cross = this.vx * dy - this.vy * dx;
+          if (Math.abs(cross) > 900) this.orbitSign = cross >= 0 ? 1 : -1;
 
-        // 围绕鼠标保持 R_orb = 62px 盘旋（既像真实盘龙绕珠，又不会停在指针正下方挡住点击！）
-        const R_orb = 62;
-        const radK = d > R_orb ? clamp((d - R_orb) / 135, 0, 1) : clamp((d - R_orb) / 44, -0.85, 0);
-        const tanK = clamp(1.15 - Math.abs(d - R_orb) / 195, 0.20, 1.0);
-        const rx = dx / d, ry = dy / d;
-        const tx = -ry * this.orbitSign, ty = rx * this.orbitSign;
-        const wx = rx * radK + tx * tanK + clamp(this.curVx / 950, -0.45, 0.45);
-        const wy = ry * radK + ty * tanK + clamp(this.curVy / 950, -0.45, 0.45);
+          const R_orb = 58;
+          const radK = d > R_orb ? clamp((d - R_orb) / 135, 0, 1) : clamp((d - R_orb) / 44, -0.85, 0);
+          const tanK = clamp(1.15 - Math.abs(d - R_orb) / 195, 0.20, 1.0);
+          const rx = dx / d, ry = dy / d;
+          const tx = -ry * this.orbitSign, ty = rx * this.orbitSign;
+          const wx = rx * radK + tx * tanK + clamp(this.curVx / 950, -0.45, 0.45);
+          const wy = ry * radK + ty * tanK + clamp(this.curVy / 950, -0.45, 0.45);
 
-        let vAng = Math.atan2(this.vy, this.vx);
-        const desAng = Math.atan2(wy, wx);
-        const dAng = wrapPi(desAng - vAng);
-        const maxTurn = (d < 125 ? 6.8 : 5.2) * dt;
-        vAng += clamp(dAng, -maxTurn, maxTurn) + Math.sin(now * 6.4 + this.idx) * 1.35 * dt;
+          let vAng = Math.atan2(this.vy, this.vx);
+          const desAng = Math.atan2(wy, wx);
+          const dAng = wrapPi(desAng - vAng);
+          const maxTurn = (d < 125 ? 6.8 : 5.2) * dt;
+          vAng += clamp(dAng, -maxTurn, maxTurn) + Math.sin(now * 6.4 + this.idx) * 1.35 * dt;
 
-        const targetSpd = clamp(285 + d * 0.66 + cSpd * 0.34, 275, 760);
-        let curSpd = Math.hypot(this.vx, this.vy) || 260;
-        curSpd += (targetSpd - curSpd) * Math.min(1, dt * 4.4);
-        this.vx = Math.cos(vAng) * curSpd;
-        this.vy = Math.sin(vAng) * curSpd;
+          const targetSpd = clamp(285 + d * 0.66 + cSpd * 0.34, 275, 760) * daySpdK;
+          let curSpd = Math.hypot(this.vx, this.vy) || 260;
+          curSpd += (targetSpd - curSpd) * Math.min(1, dt * 4.4);
+          this.vx = Math.cos(vAng) * curSpd;
+          this.vy = Math.sin(vAng) * curSpd;
 
-        if (cSpd > 1150 && d < 175 && now >= this.dragonPearlAt) {
-          this.dragonPearlAt = now + 2.6;
-          spawnBurst('stars', this.x + Math.cos(this.ang) * 24, this.y + Math.sin(this.ang) * 24);
+          if (cSpd > 1150 && d < 175 && now >= this.dragonPearlAt) {
+            this.dragonPearlAt = now + 2.6;
+            spawnBurst('stars', this.x + Math.cos(this.ang) * 24, this.y + Math.sin(this.ang) * 24);
+          }
         }
       } else {
-        const targetSpd = 305;
+        const targetSpd = 305 * daySpdK;
         let spd = Math.hypot(this.vx, this.vy) || 1;
         const ux = this.vx / spd, uy = this.vy / spd;
         this.vx += ux * (targetSpd - spd) * 1.8 * dt;
@@ -3395,16 +4592,18 @@ class Plane {
           if (nearOuterL || nearOuterR || nearOuterT) {
             this.dragonRamAt = now + rand(4.2, 6.4);
             this.chaosHitCd = now + 0.9;
-            const dir = this.vx >= 0 ? 1 : -1;
-            hitAppWindow(hitW.id, isFloatingAppWin(hitW) ? 'shove' : 'unmax', dir * 78, rand(-22, 22));
             addScar(hitW.id, clamp(this.x, hitW.x + 20, hitW.x + hitW.w - 20), clamp(this.y, hitW.y + 16, hitW.y + hitW.h - 16), 0.72, false, 'tape');
             spawnBurst('impact', this.x, this.y, { ammo: 'slash' });
           }
         }
       }
     } else if (this.form === 'butterfly') {
-      // 折纸蝴蝶：点击安全偏置弹簧伴飞 + 轻盈扑翼浮沉（绝不吹粗暴风带）
-      if (this.bfTarget && now - this.bfTarget.t < 1.1) {
+      // 折纸蝴蝶：鼠标慢移靠近时原地温顺悬停迎接点击；持续移动牵引时才轻盈偏置伴飞
+      if (now < this.hoverCalmUntil || (now - this.lastTapAt < 0.55)) {
+        this.bfTarget = null;
+        this.vx *= Math.exp(-dt * 5.5);
+        this.vy *= Math.exp(-dt * 5.5);
+      } else if (this.bfTarget && now - this.bfTarget.t < 1.1) {
         const tx = clamp(this.bfTarget.x + this.bfTarget.side * 46, 40, space.w - 40);
         const ty = clamp(this.bfTarget.y - 38, top + 40, floor - 40);
         const dx = tx - this.x, dy = ty - this.y, d = Math.hypot(dx, dy);
@@ -3413,7 +4612,7 @@ class Plane {
         if (d < 16) { this.vx *= 0.88; this.vy *= 0.88; }
       } else {
         this.bfTarget = null;
-        const targetSpd = 155;
+        const targetSpd = 155 * daySpdK;
         let spd = Math.hypot(this.vx, this.vy) || 1;
         this.vx += ((this.vx / spd) * (targetSpd - spd) * 1.6 + Math.cos(now * 2.3 + this.idx) * 120) * dt;
         this.vy += ((this.vy / spd) * (targetSpd - spd) * 1.6 + Math.sin(now * 5.6 + this.idx) * 210 - (this.y - (top + (floor - top) * 0.50)) * 0.48) * dt;
@@ -3423,7 +4622,7 @@ class Plane {
       this.vy += 1180 * dt;
       this.vx *= Math.max(0.5, 1 - 0.3 * dt);
     } else if (this.form === 'crane') {
-      const targetSpd = 215;
+      const targetSpd = 215 * daySpdK;
       let spd = Math.hypot(this.vx, this.vy) || 1;
       const ux = this.vx / spd, uy = this.vy / spd;
       this.vx += (ux * (targetSpd - spd) * 1.4) * dt;
@@ -3455,15 +4654,26 @@ class Plane {
       this.vy += 1280 * dt;
       this.vx *= (1 - 0.15 * dt);
       if (Math.abs(this.vx) > 20) this.frogFace = this.vx >= 0 ? 1 : -1;
+      // 场景 2：跳跳蛙玩够后在高跳抛物线最高点（失重瞬间）顺势展翅变成天空系折纸！
+      if (formPref() === 'party' && this.y < floor - 175 && Math.abs(this.vy) < 68 && this.canAutoMorph(22) && Math.random() < 0.40) {
+        this.autoMorphTo(['crane', 'butterfly', 'plane', 'dragon'], { vx: this.frogFace * rand(220, 310), vy: -80 });
+        return motionMs();
+      }
     } else if (this.form === 'shuriken') {
       this.vy += (this.ricochetsLeft > 0 ? 45 : 220) * dt;
       const dragK = this.ricochetsLeft > 0 ? 0.08 : 0.45;
       this.vx *= Math.max(0.5, 1 - dragK * dt);
       this.vy *= Math.max(0.5, 1 - dragK * dt);
-      if (this.ricochetsLeft <= 0 && Math.hypot(this.vx, this.vy) < 340) {
-        this.ricochetsLeft = 2;
-        this.vx = (this.vx >= 0 ? 1 : -1) * 560;
-        this.vy = -180;
+      if (this.ricochetsLeft <= 0 && Math.hypot(this.vx, this.vy) < 420) {
+        if (formPref() === 'party' && this.canAutoMorph(18)) {
+          this.autoMorphTo(['crane', 'plane', 'dragon', 'butterfly'], { vx: (this.vx >= 0 ? 1 : -1) * 280, vy: -120 });
+          return motionMs();
+        }
+        if (Math.hypot(this.vx, this.vy) < 340) {
+          this.ricochetsLeft = 2;
+          this.vx = (this.vx >= 0 ? 1 : -1) * 560;
+          this.vy = -180;
+        }
       }
     } else if (this.form === 'boat') {
       this.vy += 760 * dt;
@@ -3498,9 +4708,13 @@ class Plane {
       if (altT > 0 && !this.carpetMode) {
         this.vy += altT * spec.g * 0.48 * dt;
       }
-      if (spd < spec.cruise && !this.onFire) {
+      const targetCruise = spec.cruise * daySpdK;
+      if (spd < targetCruise && !this.onFire) {
         this.vx += ux * 140 * dt;
         this.vy += (uy * 60 - 12 * (1 - altT)) * dt;
+      } else if (daySpdK < 0.9 && spd > targetCruise * 1.15 && !this.onFire && !this.propGoal) {
+        this.vx *= (1 - 0.45 * dt);
+        this.vy *= (1 - 0.45 * dt);
       }
 
       if (this.model === 'boomerang' && this.returnActive) {
@@ -3528,9 +4742,6 @@ class Plane {
               onHit: (hx, hy) => {
                 const wid = findWinAt(hx, hy);
                 addScar(wid, hx, hy, isHeavyChaos() ? 0.85 : 0.55, false);
-                if (isHeavyChaos()) {
-                  hitAppWindow(wid, Math.random() < 0.55 ? 'shove' : 'squeeze', rand(-64, 64), rand(24, 52));
-                }
                 spawnBurst('impact', hx, hy, { ammo: ammoMode() });
               },
             });
@@ -3570,8 +4781,7 @@ class Plane {
           vx: this.vx * 0.25, vy: 120, floorY: by,
           onHit: (hx, hy) => {
             const wid = findWinAt(hx, hy);
-            addScar(wid, hx, hy, 0.55, false);
-            if (isHeavyChaos()) safeShakeWindow(wid, 80, 180, 0.8);
+            addScar(wid, hx, hy, isHeavyChaos() ? 0.75 : 0.55, false);
             spawnBurst('impact', hx, hy);
           },
         });
@@ -3609,8 +4819,36 @@ class Plane {
       }
     }
 
+    this.seekProps(dt);
     this.tryProps(dt);
     if (this.tryCapybaraLink(dt)) return motionMs();
+    this.tryFleetLink(dt);
+    // 飞行宠擦过窗口折纸书签卷角时偶发顺路揭开
+    if (cornerNote && this.mode === 'glide' && now - cornerNote.born > 1.8) {
+      const cnx = cornerNote.x + cornerNote.w * 0.5, cny = cornerNote.y + cornerNote.h * 0.5;
+      if (Math.hypot(this.x - cnx, this.y - cny) < 32 && Math.random() < 0.18) {
+        peelCornerNote(this);
+      }
+    }
+
+    // 灵动岛边缘轻停（蝴蝶 / 千纸鹤缓飞掠过闭合灵动岛肩部时自然落脚）
+    if ((this.form === 'butterfly' || this.form === 'crane') && this.mode === 'glide' && space.island && !space.island.open && now >= this.perchCd && spd < 280) {
+      const isl = space.island;
+      const islMidX = isl.x + isl.w * 0.5;
+      const side = this.x >= islMidX ? 1 : -1;
+      const sx = isl.x + (side > 0 ? isl.w - 10 : 10);
+      const sy = isl.y + isl.h + this.size * 0.12;
+      if (Math.abs(this.x - sx) < 34 && Math.abs(this.y - sy) < 34 && Math.random() < 0.28) {
+        this.mode = 'perch';
+        this.perch = { kind: 'island', side, l: sx - 8, r: sx + 8, y: sy };
+        this.x = sx; this.y = sy; this.vx = 0; this.vy = 0;
+        this.perchUntil = now + rand(3.5, 6.5);
+        this.trail.length = 0;
+        this.lastKey = '';
+        this.draw(true);
+        return 420;
+      }
+    }
 
     // 四壁、顶栏、Dock、窗口边界碰撞与平台落脚
     if (this.x < half) { this.x = half; this.handleEdgeImpact('wall', 'screen', 6, this.y, 1, 0); }
@@ -3657,31 +4895,6 @@ class Plane {
         }
       }
 
-      if (this.form === 'frog' && this.vy < -90 && isHeavyChaos() && now >= this.chaosHitCd) {
-        const heaveEntry = this.heaveWinId ? winField.byId.get(this.heaveWinId) : null;
-        const targetW = (heaveEntry && isFloatingAppWin(heaveEntry.w) && heaveEntry.visBotSegs.length ? heaveEntry.w : null) || findLowPushableWindow();
-        const tEntry = targetW ? winField.byId.get(targetW.id) : null;
-        if (targetW && tEntry && targetW.y > top + 96) {
-          const winBot = clamp(targetW.y + targetW.h, top + 120, floor - 14);
-          const hitX = !!segContains(tEntry.visBotSegs, this.x, 12);
-          const hitBotEdge = prevY >= winBot - 18 && (this.y - half * 0.45) <= winBot + 24;
-          const flushBottomHit = (targetW.y + targetW.h >= floor - 24) && this.y <= floor - 64 && this.y >= targetW.y + targetW.h * 0.45;
-          if (hitX && (hitBotEdge || flushBottomHit)) {
-            const allies = planes.filter(o => o.form === 'frog' && o.mode !== 'respawn' && Math.abs(o.x - this.x) < 360).length;
-            const pushUp = clamp(34 + allies * 18, 48, 88);
-            this.chaosHitCd = now + 0.72;
-            this.heaveWinId = targetW.id;
-            this.vy = Math.abs(this.vy) * 0.42 + 95;
-            hitAppWindow(targetW.id, 'shove', rand(-6, 6), -pushUp);
-            addScar(targetW.id, this.x, Math.min(targetW.y + targetW.h - 8, winBot), 0.52, false);
-            if (now >= this.impactFxCd) {
-              this.impactFxCd = now + 0.40;
-              spawnBurst('stars', this.x, Math.min(targetW.y + targetW.h - 4, winBot));
-            }
-          }
-        }
-      }
-
       const minSideGap = Math.max(190, this.size * 2.2);
       const flyPerchMinY = top + (floor - top) * 0.42;
       const bounceTopMinY = top + Math.max(265, (floor - top) * 0.26);
@@ -3696,8 +4909,7 @@ class Plane {
             if (groundKind || flyCanLand) {
               if (this.form === 'frog' && isChaos() && this.vy > 640 && now >= this.chaosHitCd) {
                 this.chaosHitCd = now + 0.85;
-                addScar(w.id, this.x, w.y, 0.5, false);
-                if (isHeavyChaos()) safeShakeWindow(w.id, 0, 220, 0.9, 'shove');
+                addScar(w.id, this.x, w.y, isHeavyChaos() ? 0.65 : 0.5, false);
                 if (now >= this.impactFxCd) { this.impactFxCd = now + 0.45; spawnBurst('impact', this.x, w.y, { ammo: ammoMode() }); }
               }
               this.landOn({ kind: 'win', id: w.id, x: this.x, y: w.y - this.size * 0.22, l: wb.l, r: wb.r }, this.x);
@@ -3885,34 +5097,73 @@ class Plane {
         return;
       }
       this.dragonDrawAt = now;
+      const inStunt = now < this.dragonStuntUntil && !!this.dragonStuntCenter;
+      const hasPearl = (inStunt || (mousePlayMode() !== 'off' && this.curT > 0 && now - this.curT < 0.55) || now < this.dragonPearlShowUntil) && isFxOn();
+      const hasCrown = now < this.crownUntil;
+      const dizzySig = (isFxOn() && now < this.dizzyUntil) ? (Math.floor(now * 10) % 8) + 1 : 0;
+      const sqTag = planes.length >= 2 ? (this.idx + 1) : 0;
+      const darkFx = desk.dark && isFxOn() ? 1 : 0;
+      const foldElapsed = this.morphFoldDur > 0 ? (now - this.morphFoldStart) : 99;
+      const folding = foldElapsed >= 0 && foldElapsed < this.morphFoldDur;
+      if (!folding && this.morphFoldDur > 0) { this.morphFoldDur = 0; this.morphAutoFold = false; }
+      const foldMt = folding ? clamp(foldElapsed / this.morphFoldDur, 0, 1) : 1;
+      const foldStep = folding ? Math.max(1, Math.round(foldMt * 10)) : 0;
       const headDeg = Math.round(degNorm((this.ang * 180) / Math.PI) / 4) * 4;
       const flipH = headDeg > 90 && headDeg < 270;
       const drawHeadDeg = flipH ? degNorm(headDeg - 180) : headDeg;
       const draw = [];
       const cx = this.x - lx, cy = this.y - ly;
 
-      // 从龙尾 (k=3) 到龙身 (k=2,1,0) 再到龙头依次叠加
-      const scales = [0.84, 0.76, 0.68, 0.62];
-      for (let k = 3; k >= 0; k--) {
-        const j = this.dragonSpine[k];
-        const px = clamp(j.x - lx, 20, cw - 20);
-        const py = clamp(j.y - ly, 20, ch - 20);
-        const sd = degNorm((j.ang * 180) / Math.PI);
-        const sFlip = sd > 90 && sd < 270;
-        const sRot = sFlip ? degNorm(sd - 180) : sd;
-        const sSz = Math.round(sz * scales[k]);
-        const cell = k === 3 ? MORPH.DRAGON_TAIL : MORPH.DRAGON_BODY;
-        draw.push(`sprite ${n1(px - sSz / 2)} ${n1(py - sSz / 2)} ${n1(sFlip ? -sSz : sSz)} ${n1(sSz)} 8 6 ${cell} ${mf} ${n1(sRot)}`);
+      if (folding && this.morphAutoFold && foldMt < 0.42) {
+        drawFlatPaperSheet(draw, cx, cy - sz * 0.12, sz * 0.92, 'dragon', 0.36 + (foldMt / 0.42) * 0.40);
+      } else {
+        // 从龙尾 (k=3) 到龙身 (k=2,1,0) 再到龙头依次叠加
+        const scales = [0.84, 0.76, 0.68, 0.62];
+        for (let k = 3; k >= 0; k--) {
+          const j = this.dragonSpine[k];
+          const px = clamp(j.x - lx, 20, cw - 20);
+          const py = clamp(j.y - ly, 20, ch - 20);
+          const sd = degNorm((j.ang * 180) / Math.PI);
+          const sFlip = sd > 90 && sd < 270;
+          const sRot = sFlip ? degNorm(sd - 180) : sd;
+          const sSz = Math.round(sz * scales[k]);
+          const cell = k === 3 ? MORPH.DRAGON_TAIL : MORPH.DRAGON_BODY;
+          draw.push(`sprite ${n1(px - sSz / 2)} ${n1(py - sSz / 2)} ${n1(sFlip ? -sSz : sSz)} ${n1(sSz)} 8 6 ${cell} ${mf} ${n1(sRot)}`);
+        }
+        const hSz = Math.round(sz * 0.94);
+        draw.push(`sprite ${n1(cx - hSz / 2)} ${n1(cy - hSz / 2)} ${n1(flipH ? -hSz : hSz)} ${n1(hSz)} 8 6 ${MORPH.DRAGON_HEAD} ${mf} ${n1(drawHeadDeg)}`);
+        if (folding && isFxOn()) {
+          drawStarDiamond(draw, cx, cy, sz * (0.28 + foldMt * 0.34), isComic() ? '#F472B6' : '#93C5FD');
+        }
+        if (hasPearl) {
+          const px = clamp(cx + Math.cos(this.ang) * (sz * 0.58), 18, cw - 18);
+          const py = clamp(cy + Math.sin(this.ang) * (sz * 0.58), 18, ch - 18);
+          drawDragonPearl(draw, px, py);
+        }
+        if (hasCrown) {
+          drawOrigamiCrown(draw, cx, clamp(cy - hSz * 0.44, 16, ch - 16));
+        }
+        if (sqTag) {
+          drawSquadAccent(draw, this, cx, cy, sz, cw, ch, flipH, this.ang);
+        }
+        if (dizzySig) {
+          drawDizzyHalo(draw, cx, cy, hSz, cw, ch, dizzySig);
+        }
+        if (darkFx) {
+          const j0 = this.dragonSpine[1];
+          if (j0) {
+            draw.push(`circle ${n1(clamp(j0.x - lx + 12, 8, cw - 8))} ${n1(clamp(j0.y - ly - 10, 8, ch - 8))} 2.4 #FDE047`);
+            draw.push(`circle ${n1(clamp(cx - 14, 8, cw - 8))} ${n1(clamp(cy + 12, 8, ch - 8))} 2.0 #7DD3FC`);
+          }
+        }
       }
-      const hSz = Math.round(sz * 0.94);
-      draw.push(`sprite ${n1(cx - hSz / 2)} ${n1(cy - hSz / 2)} ${n1(flipH ? -hSz : hSz)} ${n1(hSz)} 8 6 ${MORPH.DRAGON_HEAD} ${mf} ${n1(drawHeadDeg)}`);
       const inGlove = this.mode === 'aim' && this.drag?.kind === 'glove_carry';
       if (inGlove) {
         const gCell = (now - this.drag.startT < 0.075) ? FX.GLOVE_OPEN : FX.GLOVE_PINCH;
         const gRot = Math.round(clamp((this.drag.swingDeg || 0) * 0.5, -14, 14));
-        draw.push(`sprite ${n1(cx - 29)} ${n1(cy - hSz * 0.14 - 52)} 64 64 8 4 ${gCell} ${FX_FILE} ${n1(degNorm(gRot))}`);
+        draw.push(`sprite ${n1(cx - 29)} ${n1(cy - Math.round(sz * 0.94) * 0.14 - 52)} 64 64 8 4 ${gCell} ${FX_FILE} ${n1(degNorm(gRot))}`);
       }
-      this.lastKey = `dragon|${mf}|${sz}|${nearR}|${headDeg}|${inGlove ? 1 : 0}`;
+      this.lastKey = `dragon|${mf}|${sz}|${nearR}|${headDeg}|${inGlove ? 1 : 0}|${hasPearl ? 1 : 0}|${hasCrown ? 1 : 0}|${darkFx}|sq${sqTag}|dz${dizzySig}|mf${foldStep}`;
       this.lastPos = posStr;
       setLayer(this.slot, { x: lx, y: ly, w: cw, h: ch, hit: true, near: nearR, draw });
       return;
@@ -3920,13 +5171,16 @@ class Plane {
 
     const sz = this.size;
     const inGlove = this.mode === 'aim' && this.drag?.kind === 'glove_carry';
-    const pad = Math.round(sz * 0.42) + (inGlove ? 26 : 0);
     const isBoatSail = this.form === 'boat' && this.mode === 'sail';
     const isCrabWalk = this.form === 'crab' && this.mode === 'walk';
+    const isFishing = isBoatSail && now < this.boatFishUntil;
+    const hasClone = this.form === 'shuriken' && now < this.shurikenCloneUntil && this.mode === 'glide';
+    const pad = Math.round(sz * 0.42) + (inGlove ? 26 : 0) + (hasClone ? 18 : 0);
     const cw = isBoatSail ? Math.round(sz * 3.2) : (isCrabWalk ? Math.round(sz * 2.4) : Math.round(sz + pad * 2));
-    const ch = Math.round(sz + pad * 2);
+    const chBase = Math.round(sz + pad * 2);
+    const ch = chBase + (isFishing ? 34 : 0);
     const lx = +clamp(this.x - cw / 2, -pad, space.w - cw + pad).toFixed(1);
-    const ly = +clamp(this.y - ch / 2, -pad, space.h - ch + pad).toFixed(1);
+    const ly = +clamp(this.y - chBase / 2, -pad, space.h - ch + pad).toFixed(1);
     const posStr = `${lx},${ly}`;
 
     let file = sheetFile(), rows = 4, idx = 2, deg = 0, flip = false, drawDeg = 0;
@@ -3988,7 +5242,12 @@ class Plane {
       } else {
         idx = this.vy < 85 ? MORPH.FROG_LEAP : MORPH.FROG_FALL;
         flip = this.frogFace < 0;
-        drawDeg = inGlove ? Math.round(this.drag.swingDeg || 0) : Math.round(clamp(this.vy * 0.03 * (flip ? -1 : 1), -20, 20));
+        if (now < this.frogFlipUntil && !inGlove) {
+          const flipProg = clamp(1 - (this.frogFlipUntil - now) / 0.64, 0, 1);
+          drawDeg = Math.round(degNorm(flipProg * 360 * (flip ? 1 : -1)) / 12) * 12;
+        } else {
+          drawDeg = inGlove ? Math.round(this.drag.swingDeg || 0) : Math.round(clamp(this.vy * 0.03 * (flip ? -1 : 1), -20, 20));
+        }
       }
     } else if (this.form === 'shuriken') {
       file = mf; rows = 6;
@@ -4001,7 +5260,7 @@ class Plane {
       else if (now < this.boatBoostUntil || Math.abs(this.boatWaveVel) > 60 || this.mode === 'glide') idx = MORPH.BOAT_SAIL;
       else idx = MORPH.BOAT_CALM;
       flip = (this.mode === 'sail' ? this.boatDir : this.vx) < 0;
-      const waveTilt = this.boatRockAmp > 0.4 ? Math.sin(this.boatRockPhase) * this.boatRockAmp : Math.sin(now * 3.0 + this.idx) * 4;
+      const waveTilt = isFishing ? Math.sin(now * 2.4) * 2 : (this.boatRockAmp > 0.4 ? Math.sin(this.boatRockPhase) * this.boatRockAmp : Math.sin(now * 3.0 + this.idx) * 4);
       drawDeg = inGlove ? Math.round(this.drag.swingDeg || 0) : (this.mode === 'sail' ? Math.round(waveTilt) : 0);
     } else if (this.form === 'rocket') {
       file = mf; rows = 6;
@@ -4041,16 +5300,30 @@ class Plane {
     }
 
     const fxOn = isFxOn();
+    const hasCrown = now < this.crownUntil;
+    const foldElapsed = this.morphFoldDur > 0 ? (now - this.morphFoldStart) : 99;
+    const folding = foldElapsed >= 0 && foldElapsed < this.morphFoldDur;
+    if (!folding && this.morphFoldDur > 0) { this.morphFoldDur = 0; this.morphAutoFold = false; }
+    const foldMt = folding ? clamp(foldElapsed / this.morphFoldDur, 0, 1) : 1;
+    const foldStep = folding ? Math.max(1, Math.round(foldMt * 10)) : 0;
     const fireTick = (fxOn && this.onFire) ? Math.floor(now * 12) % 3 : 0;
     const hasTrail = fxOn && this.trail.length >= 2 && (this.onFire || this.mode === 'loop' || this.form === 'rocket' || Math.hypot(this.vx, this.vy) > 920);
     const trailSig = hasTrail ? Math.floor(now * 20) : 0;
     const waveSig = (fxOn && isBoatSail) ? Math.floor(now * 5) % 3 : 0;
-    const bh = fxOn && isBoatSail && this.boatHover && (now - this.boatHover.t < 0.85) ? this.boatHover : null;
+    const fishSig = isFishing ? (this.boatFishUntil - now < 0.9 ? `fb${Math.floor(now * 10) % 4}` : `fw${Math.floor(now * 4) % 4}`) : '';
+    const blessSig = fxOn && this.form === 'crane' && now < this.craneBlessUntil ? (Math.floor(now * 12) % 12) + 1 : 0;
+    const danceSig = fxOn && this.form === 'crab' && now < this.crabDanceUntil ? (Math.floor(now * 10) % 10) + 1 : 0;
+    const cloneSig = hasClone ? (Math.floor(now * 24) % 12) + 1 : 0;
+    const dizzySig = (fxOn && (now < this.dizzyUntil || now < this.ringSnagUntil)) ? (Math.floor(now * 10) % 8) + 1 : 0;
+    const sqTag = (planes.length >= 2 && this.mode !== 'ball' && !isInHandBall) ? (this.idx + 1) : 0;
+    const nightPerch = (fxOn && this.mode === 'perch' && dayPhase() === 'night') ? 1 : 0;
+    const darkFx = (desk.dark && fxOn && (this.form === 'butterfly' || this.form === 'crane' || hasCrown)) ? 1 : 0;
+    const bh = fxOn && isBoatSail && !isFishing && this.boatHover && (now - this.boatHover.t < 0.85) ? this.boatHover : null;
     const chv = fxOn && isCrabWalk && this.crabHover && (now - this.crabHover.t < 0.85) ? this.crabHover : null;
     const hoverSig = bh ? `b${Math.round((bh.x - lx) / 8)},${Math.round((bh.y - ly) / 8)}` : (chv ? `c${Math.round((chv.x - lx) / 8)},${Math.round((chv.y - ly) / 8)}` : '');
     const nearR = formNearRadius(this.form, this.mode, this.perch);
     const gloveSig = inGlove ? `g${now - this.drag.startT < 0.075 ? 0 : 1}_${Math.round(this.drag.swingDeg || 0)}` : '';
-    const key = `${file}|${idx}|${flip ? 1 : 0}|${drawDeg}|${sz}|${cw}|${offY}|${gloveSig}|${fxOn ? 1 : 0}|${fireTick}|${hasTrail ? (now - this.trailDrawAt > 0.042 ? trailSig : 1) : 0}|${waveSig}|${hoverSig}|${nearR}`;
+    const key = `${file}|${idx}|${flip ? 1 : 0}|${drawDeg}|${sz}|${cw}|${ch}|${offY}|${gloveSig}|${fxOn ? 1 : 0}|${fireTick}|${hasTrail ? (now - this.trailDrawAt > 0.042 ? trailSig : 1) : 0}|${waveSig}|${hoverSig}|${nearR}|cr${hasCrown ? 1 : 0}|${fishSig}|b${blessSig}|d${danceSig}|c${cloneSig}|df${darkFx}|sq${sqTag}|dz${dizzySig}|nt${nightPerch}|mf${foldStep}`;
 
     if (!force && key === this.lastKey) {
       if (posStr !== this.lastPos) { this.lastPos = posStr; setLayer(this.slot, { x: lx, y: ly }); }
@@ -4059,6 +5332,14 @@ class Plane {
 
     const draw = [];
     const cx = this.x - lx, cy = this.y - ly;
+    // 自动变身前 0.16s 同层立体折纸坯收拢阶段（0 位图、0 新增图层）
+    if (folding && this.morphAutoFold && foldMt < 0.42) {
+      drawFlatPaperSheet(draw, cx, cy - sz * 0.12, sz * 0.92, this.form, 0.36 + (foldMt / 0.42) * 0.40);
+      this.lastKey = key;
+      this.lastPos = posStr;
+      setLayer(this.slot, { x: lx, y: ly, w: cw, h: ch, hit: true, near: nearR, draw });
+      return;
+    }
     if (hasTrail) {
       this.trailDrawAt = now;
       const tPts = [];
@@ -4092,7 +5373,87 @@ class Plane {
     }
 
     const drawW = flip ? -sz : sz;
+    // 旋风手里剑影分身副剑：严格使用与主剑完全相同的 sz，100% 命中同一位图尺寸桶！
+    if (hasClone) {
+      const sp = Math.hypot(this.vx, this.vy) || 1;
+      const cOx = clamp(cx - (this.vx / sp) * 20, sz * 0.5 + 2, cw - sz * 0.5 - 2);
+      const cOy = clamp(cy - (this.vy / sp) * 20, sz * 0.5 + 2, ch - sz * 0.5 - 2);
+      if (fxOn) draw.push(`ring ${n1(cx)} ${n1(cy)} ${n1(sz * 0.52)} 2.2 0.65 #60C5FF`);
+      draw.push(`sprite ${n1(cOx - sz / 2)} ${n1(cOy - sz / 2)} ${n1(drawW)} ${n1(sz)} 8 ${rows} ${idx} ${file} ${n1(degNorm(drawDeg + 45))}`);
+    }
+
     draw.push(`sprite ${n1(cx - sz / 2)} ${n1(cy - sz / 2 + offY)} ${n1(drawW)} ${n1(sz)} 8 ${rows} ${idx} ${file} ${n1(degNorm(drawDeg))}`);
+    if (folding && fxOn) {
+      drawStarDiamond(draw, cx, cy, sz * (0.28 + foldMt * 0.32), isComic() ? '#F472B6' : '#93C5FD');
+    }
+
+    // 帆船静水垂钓同层矢量折纸鱼竿、钓线与浮漂（0 位图缓存开销）
+    if (isFishing) {
+      const fDir = this.boatDir >= 0 ? 1 : -1;
+      const rodX0 = cx + fDir * sz * 0.24, rodY0 = cy - sz * 0.04;
+      const tipX = clamp(cx + fDir * sz * 0.68, 12, cw - 12);
+      const tipY = clamp(cy - sz * 0.28, 10, ch - 28);
+      const biting = this.boatFishUntil - now < 0.9;
+      const bobDip = biting ? ((Math.floor(now * 10) % 2) ? 7 : -2) : Math.sin(now * 4) * 1.5;
+      const bobX = clamp(tipX + fDir * 4, 12, cw - 12);
+      const bobY = clamp(cy + sz * 0.48 + bobDip, tipY + 18, ch - 12);
+      draw.push(`line ${n1(rodX0)} ${n1(rodY0)} ${n1(tipX)} ${n1(tipY)} 2.2 #8C5E35`);
+      draw.push(`line ${n1(tipX)} ${n1(tipY)} ${n1(bobX)} ${n1(bobY)} 1.1 #94A3B8`);
+      draw.push(`circle ${n1(bobX)} ${n1(bobY)} 4.0 #EF4444`);
+      draw.push(`circle ${n1(bobX)} ${n1(bobY - 1.8)} 2.1 #FFFFFF`);
+      if (fxOn) draw.push(`ring ${n1(bobX)} ${n1(bobY + 2)} ${n1(biting ? 10 : 7)} 1.3 1 #38BDF8`);
+    }
+
+    // 千纸鹤双击折星祈福环绕光环（3 颗纯矢量四角星）
+    if (blessSig) {
+      const baseA = (blessSig / 12) * Math.PI * 2;
+      for (let k = 0; k < 3; k++) {
+        const a = baseA + (k * Math.PI * 2) / 3;
+        const sx = clamp(cx + Math.cos(a) * (sz * 0.56), 10, cw - 10);
+        const sy = clamp(cy + Math.sin(a) * (sz * 0.44), 10, ch - 10);
+        drawStarDiamond(draw, sx, sy, k === 0 ? 6.2 : 4.8, k % 2 ? '#FEF08A' : '#FACC15');
+      }
+    }
+
+    // 螃蟹双击横跳泡泡舞（3 颗上升纯矢量小水泡）
+    if (danceSig) {
+      for (let k = 0; k < 3; k++) {
+        const phase = ((danceSig / 10) + k * 0.33) % 1;
+        const bx = clamp(cx + (k - 1) * 18 + Math.sin(phase * 6) * 4, 10, cw - 10);
+        const by = clamp(cy - sz * 0.26 - phase * 26, 8, ch - 10);
+        const br = 3.2 + (k % 2) * 1.4;
+        draw.push(`ring ${n1(bx)} ${n1(by)} ${n1(br)} 1.4 1 #7DD3FC`);
+        draw.push(`circle ${n1(bx - br * 0.35)} ${n1(by - br * 0.35)} 1.1 #FFFFFF`);
+      }
+    }
+
+    // 王牌折纸皇冠（布尔态缓存，巡航零重绘！）
+    if (hasCrown) {
+      drawOrigamiCrown(draw, cx, clamp(cy - sz * 0.42 + offY, 14, ch - 14));
+    }
+
+    // 多只折纸（count >= 2）同层小队主题佩饰（静态绑定 idx，巡航零重绘！）
+    if (sqTag) {
+      const sqRad = (this.mode === 'perch' || this.mode === 'sail' || this.mode === 'walk') ? (flip ? Math.PI : 0) : this.ang;
+      drawSquadAccent(draw, this, cx, cy + offY, sz, cw, ch, flip, sqRad);
+    }
+
+    // 穿花环失败/气球弹晕/漩涡反吐旋转晕眩金星圈
+    if (dizzySig) {
+      drawDizzyHalo(draw, cx, cy + offY, sz, cw, ch, dizzySig);
+    }
+
+    // 深夜静栖柔和月光小星（静态布尔缓存，零额外重绘！）
+    if (nightPerch) {
+      drawStarDiamond(draw, clamp(cx + sz * 0.34, 8, cw - 8), clamp(cy - sz * 0.34, 8, ch - 8), 4.0, '#FEF08A');
+    }
+
+    // 深色主题夜光萤火折纸点缀（位置绑定既有帧号 idx，零额外重绘开销）
+    if (darkFx) {
+      const fParity = (idx % 2 === 0) ? 1 : -1;
+      draw.push(`circle ${n1(clamp(cx - sz * 0.40 * fParity, 6, cw - 6))} ${n1(clamp(cy - sz * 0.26, 6, ch - 6))} 2.3 #FDE047`);
+      draw.push(`circle ${n1(clamp(cx + sz * 0.38 * fParity, 6, cw - 6))} ${n1(clamp(cy + sz * 0.18, 6, ch - 6))} 1.9 #7DD3FC`);
+    }
 
     if (fxOn && this.onFire && this.form !== 'rocket') {
       draw.push(`sprite ${n1(cx - Math.cos(this.ang) * (sz * 0.34) - 12)} ${n1(cy - Math.sin(this.ang) * (sz * 0.34) - 12)} 24 24 8 4 ${FX.FLAME} ${FX_FILE} ${n1(degNorm(deg + 90))}`);
@@ -4247,6 +5608,135 @@ function handleDockTransition(oldDock, newDock) {
         p.frogLeapNow(p.frogFace * 190, -340);
       } else {
         p.takeoff(rand(-180, 180), -170);
+      }
+    }
+  }
+}
+
+// ---------- 真实窗口“借景”物理（顺风电梯、猛甩冲浪与新窗弹出气浪）与灵动岛互动 ----------
+function handleWinTransitions(oldWinMap) {
+  if (!space || space.full || !oldWinMap || !oldWinMap.size) return;
+  let fxCount = 0;
+
+  for (const entry of winField.entries) {
+    const wn = entry.w;
+    const prev = oldWinMap.get(wn.id);
+
+    // 1) 全新最前排窗口突然弹出/最大化：位于窗口内部的折纸被气浪轻推向外散开
+    if (!prev && entry.idx === 0 && now >= popupScatterCd) {
+      const cxW = wn.x + wn.w * 0.5;
+      let scattered = false;
+      for (const p of planes) {
+        if (p.mode !== 'glide' && p.mode !== 'perch') continue;
+        if (p.perch?.kind === 'capy' || p.perch?.kind === 'capy_nose') continue;
+        if (p.x > wn.x + 24 && p.x < wn.x + wn.w - 24 && p.y > wn.y + 24 && p.y < wn.y + wn.h - 24) {
+          const outDir = p.x >= cxW ? 1 : -1;
+          p.takeoff(outDir * rand(260, 420), -rand(180, 320));
+          if (fxCount++ < 2) spawnBurst('stars', p.x, p.y);
+          scattered = true;
+        }
+      }
+      if (scattered) popupScatterCd = now + 1.2;
+      continue;
+    }
+
+    if (!prev) continue;
+    const dx = wn.x - prev.x, dy = wn.y - prev.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) continue;
+
+    const dtW = clamp(now - prev.t, 0.05, 0.5);
+    const winSpd = dist / dtW;
+    const vxW = clamp(dx / dtW, -1350, 1350);
+    const vyW = clamp(dy / dtW, -1100, 1100);
+    const fastFling = winSpd >= 780 || dist >= 240;
+
+    for (const p of planes) {
+      if (p.mode === 'aim' || p.mode === 'respawn') continue;
+      const isStuckHere = p.mode === 'stuck' && p.stuckWinId === wn.id;
+      const isOnWinTop = (p.mode === 'perch' || p.mode === 'sail' || p.mode === 'walk' || p.mode === 'flat')
+        && p.perch?.kind === 'win' && p.perch.id === wn.id;
+      if (!isStuckHere && !isOnWinTop) continue;
+
+      if (!fastFling) {
+        // 平稳拖动窗口：顺风电梯纯位移（命中 lastKey 走 SetWindowPos 零重绘！）
+        if (isStuckHere) {
+          p.x = clamp(p.x + dx, 12, space.w - 12);
+          p.y = clamp(p.y + dy, barTop(space) + 12, floorY(space) - 12);
+          p.draw(false);
+        } else {
+          const half = p.size * 0.36;
+          const nx = p.x + dx;
+          const wb = winPerchSpotAt(wn, entry.idx, half, nx);
+          if (wb) {
+            p.x = clamp(nx, wb.l, wb.r);
+            p.perch.l = wb.l;
+            p.perch.r = wb.r;
+            p.y = p.perch.y = wn.y - p.size * (p.form === 'crab' ? 0.24 : 0.22);
+            p.draw(false);
+          } else {
+            p.passThroughUntil = now + 0.9;
+            p.takeoff(clamp(vxW * 0.4, -260, 260), -180);
+          }
+        }
+      } else {
+        // 猛甩/晃动窗口：惯性冲浪、惊跳或借风翻筋斗！
+        if (p.mode === 'flat') {
+          p.flatUntil = 0; p.flatByCapy = ''; p.squashCd = now + 4.0; p.lastKey = '';
+        }
+        p.boatFishUntil = 0;
+        p.crabDanceUntil = 0;
+        if (p.form === 'boat') {
+          p.boatDir = vxW >= 0 ? 1 : -1;
+          p.boatRockAmp = 15;
+          p.boatBoostUntil = now + 2.2;
+          p.takeoff(clamp(vxW * 0.65, -620, 620) || p.boatDir * 280, Math.min(-250, vyW * 0.4 - 220));
+          if (fxCount++ < 2) spawnBurst('water_wave', p.x, wn.y, { dir: p.boatDir });
+        } else if (p.form === 'frog') {
+          p.frogFace = vxW >= 0 ? 1 : -1;
+          p.frogLeapNow(clamp(vxW * 0.55, -520, 520) || p.frogFace * 240, -rand(520, 680));
+          if (fxCount++ < 2) spawnBurst('stars', p.x, wn.y);
+        } else if (p.form === 'crab') {
+          p.crabSnapUntil = now + 1.0;
+          p.takeoff(clamp(vxW * 0.5, -460, 460) || p.crabDir * 240, -rand(320, 440));
+          if (fxCount++ < 2) spawnBurst('stars', p.x, wn.y);
+        } else {
+          p.takeoff(clamp(vxW * 0.65, -680, 680) || rand(-300, 300), Math.min(-220, vyW * 0.4 - 200));
+          if (p.form === 'plane' && winSpd >= 1100) p.startLoop(vxW >= 0 ? 1 : -1, false);
+          if (fxCount++ < 2) spawnBurst('stars', p.x, wn.y);
+        }
+      }
+    }
+  }
+}
+
+function handleIslandTransition(oldIsl, nextIsl) {
+  if (!space || space.full) return;
+  const expanded = nextIsl && ((!oldIsl?.open && nextIsl.open) || (oldIsl && nextIsl.w - oldIsl.w >= 26));
+  const vanished = oldIsl && !nextIsl;
+  if (!expanded && !vanished) return;
+
+  let fxShown = false;
+  for (const p of planes) {
+    if (p.mode === 'aim' || p.mode === 'respawn') continue;
+    if (p.mode === 'perch' && p.perch?.kind === 'island') {
+      const side = p.perch.side || 1;
+      p.takeoff(side * rand(170, 280), rand(80, 170));
+      if (!fxShown) { fxShown = true; spawnBurst(p.form === 'crane' ? 'hearts' : 'stars', p.x, p.y); }
+    } else if (expanded && now >= islandReactCd && p.mode === 'glide' && (p.form === 'butterfly' || p.form === 'crane' || p.form === 'dragon')) {
+      const ix = nextIsl.x + nextIsl.w * 0.5, iy = nextIsl.y + nextIsl.h;
+      if (Math.hypot(p.x - ix, p.y - iy) < 240) {
+        islandReactCd = now + 4.0;
+        const dir = p.x >= ix ? 1 : -1;
+        if (p.form === 'dragon') {
+          p.dragonStuntUntil = now + 1.3;
+          p.dragonStuntCenter = { x: clamp(ix, 180, space.w - 180), y: Math.max(barTop(space) + 150, iy + 110) };
+          p.dragonStuntDir = dir;
+        } else {
+          p.vx += dir * 130;
+          p.vy = Math.min(p.vy, 110) + 60;
+        }
+        if (!fxShown) { fxShown = true; spawnBurst('stars', ix, iy + 8); }
       }
     }
   }
@@ -4434,26 +5924,11 @@ function loop() {
   let propWait = 1000;
   for (const pr of props) {
     drawProp(pr, false);
-    if (pr.kind === 'fan') propWait = Math.min(propWait, 95);
-    else if (pr.kind === 'portal') {
-      propWait = Math.min(propWait, 92);
-      // 重度应用破坏下：折纸漩涡周期性产生引力牵引附近真正可见的浮动窗口！
-      if (isHeavyChaos() && now >= (pr.pullCd || 0) && winField.entries.length) {
-        pr.pullCd = now + 0.95;
-        let best = null, bestD = 380;
-        for (const entry of winField.entries) {
-          const w = entry.w;
-          if (!isFloatingAppWin(w)) continue;
-          const cx = w.x + w.w * 0.5, cy = w.y + w.h * 0.5;
-          if (frontWinAt(cx, cy)?.id !== w.id && !entry.visTopSegs.length) continue;
-          const d = Math.hypot(pr.x - cx, pr.y - cy);
-          if (d > 44 && d < bestD) { bestD = d; best = { id: w.id, dx: pr.x - cx, dy: pr.y - cy, d }; }
-        }
-        if (best) hitAppWindow(best.id, 'pull', (best.dx / best.d) * 24, (best.dy / best.d) * 18);
-      }
-    }
+    if (now < (pr.failUntil || 0)) propWait = Math.min(propWait, 55);
+    else if (pr.kind === 'fan') propWait = Math.min(propWait, 95);
+    else if (pr.kind === 'portal') propWait = Math.min(propWait, 92);
     else if (pr.kind === 'balloon') propWait = Math.min(propWait, now < pr.respawnAt ? 140 : 48);
-    else if (now - pr.lastHit < 0.60) propWait = Math.min(propWait, 80);
+    else if (now - pr.lastHit < 0.60 || now < (pr.targetedUntil || 0)) propWait = Math.min(propWait, 90);
   }
 
   let minWait = 900;
@@ -4492,6 +5967,23 @@ function scheduleMenuReset(fromSlot) {
 desk.on('layer', e => {
   if (!space || space.full) return;
   now = time();
+
+  // 0. 窗口「折纸书签卷角」互动（左键哗地揭开爆星唤宠，右键 2 行精简菜单）
+  if (e.name === 'corner') {
+    if (e.type === 'enter' || (e.type === 'down' && e.button === 1)) {
+      setMenuContext('corner', 'corner');
+      return;
+    }
+    if (e.type === 'leave') {
+      scheduleMenuReset('corner');
+      return;
+    }
+    if (e.type === 'down' && e.button === 0) {
+      peelCornerNote(null);
+      return;
+    }
+    return;
+  }
 
   // 1. 折纸桌面小部件交互（风车/跳板直接滚滚轮或单击速切，免右键！）
   const pr = props.find(k => k.slot === e.name);
@@ -4558,18 +6050,18 @@ desk.on('layer', e => {
   if (e.type === 'enter') {
     if (p.mode === 'aim') cancelAimHold(p, false);
     setMenuContext('pet', p.slot);
-    if (mousePlayMode() === 'lively' && p.mode !== 'aim' && p.perch?.kind !== 'capy' && now > p.enterCd) {
-      p.enterCd = now + 2.8;
-      if (p.form === 'frog') {
-        p.frogFace = (e.x >= p.x ? -1 : 1);
-        p.takeoff(p.frogFace * rand(200, 320), -rand(480, 620));
-        spawnBurst('stars', e.x, e.y);
-        wake();
-      } else if (p.form === 'crab') {
-        p.crabSnapUntil = now + 0.85;
-        p.crabDir = e.x >= p.x ? -1 : 1;
-        p.draw(true); wake();
-      }
+    // 防躲鼠标：鼠标移入准备点击时绝不吓跑任何模型，统一给 0.9s 温和迎客驻留！
+    p.hoverCalmUntil = now + 0.90;
+    if (p.form === 'frog' && p.mode === 'perch') {
+      p.frogCrouchUntil = now + 0.50;
+      p.frogJumpAt = Math.max(p.frogJumpAt, now + 0.95);
+      p.draw(false);
+    } else if (p.form === 'crab' && p.mode === 'walk') {
+      p.crabHoverPauseUntil = now + 0.70;
+      p.crabSnapUntil = now + 0.55;
+      p.draw(false);
+    } else if (p.form === 'butterfly') {
+      p.bfTarget = null;
     }
     return;
   }
@@ -4586,11 +6078,11 @@ desk.on('layer', e => {
     const nextForm = FORMS[(FORMS.indexOf(p.form) + step + FORMS.length) % FORMS.length];
     const wasHolding = p.mode === 'aim' && !!p.drag;
     clearAimLayer(p.slot);
-    p.morphTo(nextForm, { keepHold: wasHolding, holdX: e.x ?? p.x, holdY: e.y ?? p.y });
+    p.morphTo(nextForm, { manual: true, keepHold: wasHolding, holdX: e.x ?? p.x, holdY: e.y ?? p.y });
     wake(); return;
   }
 
-  // 按九大折纸形态物理特性定制的免点击鼠标互动（游龙舞龙戏珠绝不吹风；蝴蝶弹簧伴飞；青蛙蓄力蹲伏；螃蟹横行急闪；手里剑弹反加速；帆船顺风鼓帆；纸飞机气动滑流/热气流旋风）
+  // 按九大折纸形态物理特性定制的免点击鼠标互动（内置「慢移欲点保护区」，准备点击/双击时绝不回避逃跑！）
   if (e.type === 'near') {
     if (p.mode === 'aim') {
       if (p.drag && now - p.drag.startT > 0.45) cancelAimHold(p, false);
@@ -4608,18 +6100,24 @@ desk.on('layer', e => {
     p.curX = e.x; p.curY = e.y; p.curT = now;
     p.lastCursor = { x: e.x, y: e.y, t: now };
     const mSpd = Math.hypot(p.curVx, p.curVy);
+    const aimingToClick = (distToPet < p.size * 0.78 && mSpd < 360) || (now - p.lastTapAt < 0.55) || (now < p.tapHoldUntil);
+    if (aimingToClick) p.hoverCalmUntil = Math.max(p.hoverCalmUntil, now + 0.55);
 
-    // 1) 折纸游龙：纯物理「舞龙戏珠 / 盘龙绕珠」，绝不触发吹风或旋风吹飞！
+    // 1) 折纸游龙：纯物理「舞龙戏珠 / 盘龙绕珠」，慢移贴近时自动温顺悬停不躲点击！
     if (p.form === 'dragon') {
       wake();
       return;
     }
 
-    // 2) 折纸蝴蝶：轻盈偏置弹簧伴飞，快扫时轻盈上浮扬星（绝不吹粗暴风带）
+    // 2) 折纸蝴蝶：慢移靠近时原地悬停迎接点击，持续牵引移动时才轻盈偏置伴飞
     if (p.form === 'butterfly') {
       if (p.mode === 'glide' && distToPet < (lively ? 175 : 130)) {
-        p.bfTarget = { x: e.x, y: e.y, t: now, side: p.x >= e.x ? 1 : -1 };
-        if (mSpd > 1150 && distToPet < 95 && now > p.windCd) {
+        if (aimingToClick) {
+          p.bfTarget = null;
+        } else if (mSpd >= 260) {
+          p.bfTarget = { x: e.x, y: e.y, t: now, side: p.x >= e.x ? 1 : -1 };
+        }
+        if (!aimingToClick && mSpd > 1250 && distToPet < 95 && now > p.windCd) {
           p.windCd = now + 2.2;
           p.vy -= 230;
           p.vx += clamp(p.curVx * 0.18, -220, 220);
@@ -4630,14 +6128,17 @@ desk.on('layer', e => {
       return;
     }
 
-    // 3) 蓄力跳跳蛙：靠近压低身体蓄力蹲伏，贴身轻戳或快扫才借力起跳（绝不吹风）
+    // 3) 蓄力跳跳蛙：慢移靠近时乖乖蹲伏等你点击/双击，绝不因鼠标靠近而自己逃走！仅高速横扫才借风起跳
     if (p.form === 'frog') {
       if (p.mode === 'perch' && distToPet < (lively ? 96 : 76)) {
         p.frogCrouchUntil = now + 0.55;
-        p.frogFace = e.x >= p.x ? -1 : 1;
+        if (distToPet < 68 && mSpd < 900) {
+          p.frogJumpAt = Math.max(p.frogJumpAt, now + 0.85);
+        }
         p.draw(false);
-        if ((distToPet < 44 || mSpd > (lively ? 950 : 1280)) && now > p.windCd) {
+        if (!aimingToClick && mSpd > (lively ? 1280 : 1580) && now > p.windCd) {
           p.windCd = now + 1.8;
+          p.frogFace = e.x >= p.x ? -1 : 1;
           p.takeoff(p.frogFace * rand(220, 340), -rand(500, 660));
           spawnBurst('stars', p.x, p.y);
           wake();
@@ -4646,18 +6147,24 @@ desk.on('layer', e => {
       return;
     }
 
-    // 4) 折纸螃蟹：靠近记录左右侧地面感应点并举钳警觉，不吹上天
+    // 4) 折纸螃蟹：慢移准备点击时原地驻足举钳迎接；仅极快挥扫才横向急闪
     if (p.form === 'crab') {
       if (p.mode === 'walk') {
+        if (aimingToClick) {
+          p.crabHoverPauseUntil = now + 0.65;
+          p.crabHover = null;
+          p.draw(false);
+          return;
+        }
         const sideDist = Math.abs(e.x - p.x);
-        if (sideDist >= 16 && sideDist < p.size * 1.15 && Math.abs(e.y - p.y) < p.size * 0.65) {
+        if (sideDist >= 22 && sideDist < p.size * 1.15 && Math.abs(e.y - p.y) < p.size * 0.65) {
           p.crabHover = { x: e.x, y: e.y, t: now };
           p.draw(false);
         } else if (p.crabHover) {
           p.crabHover = null;
           p.draw(false);
         }
-        if (distToPet < (lively ? 92 : 68) && mSpd > 620) {
+        if (distToPet < (lively ? 92 : 68) && mSpd > (lively ? 1220 : 1520)) {
           p.crabSnapUntil = now + 0.7;
           p.crabDodgeUntil = now + 0.85;
           p.crabDir = e.x >= p.x ? -1 : 1;
@@ -4667,9 +6174,10 @@ desk.on('layer', e => {
       return;
     }
 
-    // 5) 旋风手里剑：贴身快划可「弹反偏转加速」刷新弹射次数（绝不吹风）
+    // 5) 旋风手里剑：慢移贴近准备双击时温和降速；快划才「弹反偏转加速」
     if (p.form === 'shuriken') {
-      if (mSpd > (lively ? 980 : 1280) && distToPet < 96 && now > p.windCd) {
+      if (aimingToClick) return;
+      if (mSpd > (lively ? 1050 : 1340) && distToPet < 96 && now > p.windCd) {
         p.windCd = now + 1.2;
         const sp = clamp(Math.max(960, Math.hypot(p.vx, p.vy) * 1.15), 960, 2650);
         const dirAng = Math.atan2(p.curVy, p.curVx);
@@ -4682,18 +6190,25 @@ desk.on('layer', e => {
       return;
     }
 
-    // 6) 风帆船：悬停船左侧或右侧水面时显示柔和涟漪感应圈（点击即可拍浪推船！），快划水面同步造浪推进
+    // 6) 风帆船：悬停船左侧或右侧水面时显示柔和涟漪感应圈（点击即可拍浪推船！），垂钓中快掠浮漂立刻惊鱼收竿
     if (p.form === 'boat') {
       if (p.mode === 'sail') {
+        if (now < p.boatFishUntil) {
+          if (Math.hypot(e.x - p.x, e.y - (p.y + p.size * 0.5)) < 48 && mSpd > 520) {
+            p.reelInBoatFish();
+            wake();
+          }
+          return;
+        }
         const sideDist = Math.abs(e.x - p.x);
-        if (sideDist >= 18 && sideDist < p.size * 1.52 && Math.abs(e.y - p.y) < p.size * 0.68) {
+        if (sideDist >= 22 && sideDist < p.size * 1.52 && Math.abs(e.y - p.y) < p.size * 0.68) {
           p.boatHover = { x: e.x, y: e.y, t: now };
           p.draw(false);
         } else if (p.boatHover) {
           p.boatHover = null;
           p.draw(false);
         }
-        if (Math.abs(p.curVx) > (lively ? 720 : 1040) && distToPet < 120 && now > p.windCd) {
+        if (!aimingToClick && Math.abs(p.curVx) > (lively ? 820 : 1120) && distToPet < 120 && now > p.windCd) {
           p.windCd = now + 1.4;
           p.boatDir = p.curVx >= 0 ? 1 : -1;
           p.boatWaveVel = clamp(p.boatWaveVel + p.boatDir * 240, -640, 640);
@@ -4706,16 +6221,17 @@ desk.on('layer', e => {
       return;
     }
 
-    // 7) 穿云纸火箭：微调推力矢向跟随快移指针，不吹风
+    // 7) 穿云纸火箭：慢移准备点击时不偏移；快移指针时微调推力矢向
     if (p.form === 'rocket') {
-      if (p.mode === 'glide' && mSpd > 650 && distToPet < 120) {
+      if (!aimingToClick && p.mode === 'glide' && mSpd > 750 && distToPet < 120) {
         p.vx += clamp(p.curVx * 0.12, -180, 180);
         wake();
       }
       return;
     }
 
-    // 8) 纸飞机 & 千纸鹤：气动尾流推力与刻意绕圈热气流旋风
+    // 8) 纸飞机 & 千纸鹤：慢移准备点击时不吹飞；快速挥扫/刻意绕圈才触发热气流旋风
+    if (aimingToClick) return;
     const curAng = Math.atan2(e.y - p.y, e.x - p.x);
     if (now > p.orbitResetAt) { p.orbitRad = 0; p.orbitLastAng = curAng; }
     if (p.orbitLastAng !== null && distToPet > 20 && distToPet < (lively ? 175 : 145)) {
@@ -4772,18 +6288,27 @@ desk.on('layer', e => {
   }
 
   if (e.type === 'down' && e.button === 0) {
+    // 取消任何上一击尚未触发的单击延迟动作，避免干扰即将命中的第 2 下双击
+    p.pendingTapAct = '';
+    p.pendingTapAt = 0;
     // 点击被踩扁的薄纸片 -> 立刻触发折纸动作弹起复原！
     if (p.mode === 'flat') {
       p.flatUntil = Math.min(p.flatUntil, now + 0.95);
       wake(); return;
     }
-    // 小船巡航态：点击小船左侧或右侧水面（距离船心 > 18px）直接拍水荡起大水波推船冲浪！
-    if (p.form === 'boat' && p.mode === 'sail' && Math.abs(e.x - p.x) > 18) {
+    // 帆船垂钓中点击船身或浮漂 -> 立刻提竿收鱼！
+    if (p.form === 'boat' && p.mode === 'sail' && now < p.boatFishUntil) {
+      p.reelInBoatFish();
+      wake(); return;
+    }
+    const inDoubleClickWin = (now - p.lastTapAt < 0.48);
+    // 小船巡航态：点击小船左侧或右侧水面（距离船心 > 22px 且非双击连击窗）直接拍水荡起大水波推船冲浪！
+    if (p.form === 'boat' && p.mode === 'sail' && !inDoubleClickWin && Math.abs(e.x - p.x) > 22) {
       p.splashBoatWave(e.x, e.y);
       wake(); return;
     }
-    // 螃蟹行走态：点击螃蟹左侧或右侧（距离 > 20px）直接惊吓亮钳反向极速横冲！
-    if (p.form === 'crab' && p.mode === 'walk' && Math.abs(e.x - p.x) > 20) {
+    // 螃蟹行走态：点击螃蟹左侧或右侧（距离 > 24px 且非双击连击窗）直接惊吓亮钳反向极速横冲！
+    if (p.form === 'crab' && p.mode === 'walk' && !inDoubleClickWin && Math.abs(e.x - p.x) > 24) {
       p.pokeCrabSide(e.x);
       wake(); return;
     }
@@ -4911,7 +6436,7 @@ desk.on('layer', e => {
     return;
   }
 
-  // 系统打断/截图抢占捕获（cancel）：安静收起弹弓/手套，绝不误发射也不卡死！
+  // 兼容兜底：官方主程序在截图抢占捕获后按松开补发 up，此处保留 cancel 兼容处理
   if (e.type === 'cancel') {
     cancelAimHold(p, false);
     wake(); return;
@@ -4937,6 +6462,72 @@ desk.on('layer', e => {
       wake(); return;
     }
 
+    const quickTap = netDist < 22 && held < 0.30 && d.travel < 38;
+    // 非纸飞机形态双击彩蛋（放宽至 < 0.46s 两次轻点；第 1 次短点原地温和驻留绝不射飞，让全部 9 种形态都能稳稳双击！）
+    if (quickTap && p.form !== 'plane') {
+      if (now - p.lastTapAt < 0.46) {
+        p.lastTapAt = 0;
+        p.tapHoldUntil = 0;
+        p.pendingTapAct = '';
+        p.pendingTapAt = 0;
+        p.triggerDoubleClickTrick(endX, endY);
+        wake(); return;
+      }
+      p.lastTapAt = now;
+      p.tapHoldUntil = now + 0.44;
+      if (p.form === 'frog') {
+        const ch = frogPressCharge(p, d);
+        p.mode = 'perch';
+        p.perch = d.prevPerch || { kind: 'floor', l: p.size * 0.36, r: space.w - p.size * 0.36, y: Math.min(p.y, floorY(space) - p.size * 0.26) };
+        p.vx = 0; p.vy = 0;
+        p.frogCrouchUntil = now + 0.46;
+        p.frogJumpAt = Math.max(p.frogJumpAt, now + 1.2);
+        p.pendingTapAct = 'frog_hop';
+        p.pendingTapAt = now + 0.38;
+        p.pendingTapVx = ch.vx;
+        p.pendingTapVy = ch.vy;
+        p.draw(true);
+        wake(); return;
+      }
+      if (p.form === 'shuriken') {
+        p.mode = 'glide';
+        p.vx = Math.cos(d.aimAng ?? p.ang) * 18;
+        p.vy = Math.sin(d.aimAng ?? p.ang) * 18;
+        p.ang = d.aimAng ?? p.ang;
+        p.pendingTapAct = 'shuriken_dash';
+        p.pendingTapAt = now + 0.38;
+        spawnBurst('stars', p.x, p.y);
+        p.draw(true);
+        wake(); return;
+      }
+      if (p.form === 'rocket') {
+        p.mode = 'glide';
+        p.ang = d.aimAng ?? (-Math.PI / 2);
+        p.vx = 0; p.vy = -16;
+        p.pendingTapAct = 'rocket_boost';
+        p.pendingTapAt = now + 0.38;
+        p.draw(true);
+        wake(); return;
+      }
+      if (p.form === 'crane' || p.form === 'butterfly' || p.form === 'dragon') {
+        if (p.form === 'crane') {
+          const healed = healScarNear(p.x, p.y, 200);
+          spawnBurst('hearts', healed ? healed.x : p.x, healed ? healed.y : p.y);
+        }
+        p.mode = 'glide';
+        p.vx = (p.vx >= 0 ? 1 : -1) * 24;
+        p.vy = -10;
+        p.pendingTapAct = 'air_resume';
+        p.pendingTapAt = now + 0.40;
+        p.pendingTapVx = (p.vx >= 0 ? 1 : -1) * 240;
+        p.pendingTapVy = -110;
+        if (p.form === 'dragon') p.updateDragonSpine(0.016);
+        p.draw(true);
+        wake(); return;
+      }
+      // boat / crab 往下走原中心轻晃/亮钳分支，且已带 tapHoldUntil 暂停横向移动 0.44s！
+    }
+
     // 1) 青蛙按压松手弹跳：速度随按压时长平滑递增（420 -> 1380 px/s）！
     if (d.kind === 'frog_press') {
       const ch = frogPressCharge(p, d);
@@ -4947,16 +6538,29 @@ desk.on('layer', e => {
       wake(); return;
     }
 
-    // 2) 小船 / 螃蟹未拖离（即原地轻点）-> 拍水波 / 侧戳横冲！
+    // 2) 小船 / 螃蟹未拖离（即原地轻点船身/蟹壳中心）-> 柔和晃船/亮钳回应而不弹飞离指针，确保双击垂钓/泡泡舞顺滑命中！
     if (d.kind === 'boat_or_crab_wait') {
       if (p.form === 'boat') {
         p.mode = 'sail';
         p.perch = d.prevPerch || { kind: 'floor', l: p.size * 0.36, r: space.w - p.size * 0.36, y: floorY(space) - p.size * 0.26 };
-        p.splashBoatWave(endX, endY);
+        if (Math.abs(endX - p.x) > 18) {
+          p.splashBoatWave(endX, endY);
+        } else {
+          p.boatRockAmp = Math.max(p.boatRockAmp, 8);
+          p.boatRockPhase = 0;
+          spawnBurst('water_wave', p.x, p.y + p.size * 0.24, { dir: 0 });
+          p.draw(true);
+        }
       } else {
         p.mode = 'walk';
         p.perch = d.prevPerch || { kind: 'floor', l: p.size * 0.36, r: space.w - p.size * 0.36, y: floorY(space) - p.size * 0.28 };
-        p.pokeCrabSide(endX);
+        if (Math.abs(endX - p.x) > 20) {
+          p.pokeCrabSide(endX);
+        } else {
+          p.crabSnapUntil = now + 0.75;
+          spawnBurst('stars', p.x, p.y - 8);
+          p.draw(true);
+        }
       }
       wake(); return;
     }
@@ -5031,7 +6635,7 @@ desk.on('layer', e => {
       const vx = (dx / pull) * power, vy = (dy / pull) * power;
       p.takeoff(vx, vy);
       if (p.model === 'boomerang') { p.homeX = d.anchorX; p.homeY = forkY; p.returnActive = true; }
-      if (isChaos() && pull >= 56) {
+      if (isChaos() && pull >= 56 && Number.isFinite(d.reticleX) && Number.isFinite(d.reticleY)) {
         p.bombTarget = { x: d.reticleX, y: d.reticleY, winId: findWinAt(d.reticleX, d.reticleY), tMax: now + 1.25 };
       }
       stats.maxSpd = Math.max(stats.maxSpd, power);
@@ -5062,6 +6666,7 @@ function beginFormHold(p, x, y, prevMode) {
   p.perch = null; p.stuckWinId = null; p.bombTarget = null;
   p.overloadAt = 0; p.vx = 0; p.vy = 0;
   p.boatHover = null; p.crabHover = null;
+  p.boatFishUntil = 0; p.crabDanceUntil = 0;
   const base = {
     startX: x, startY: y, curX: x, curY: y, baseX: p.x, baseY: p.y, startT: now,
     lastMoveT: now, winSig: spaceWinSig, swingDeg: 0,
@@ -5193,7 +6798,7 @@ function refreshControl() {
   desk.control({
     text: L('百变折纸 · 破坏', 'Origami Pets'),
     sub: chaos
-      ? (isHeavyChaos() ? L(`应用破坏 · 已砸 ${stats.hits} 处`, `App Chaos · ${stats.hits}`) : L(`火力全开 · 已砸 ${stats.hits} 处`, `Chaos ON · ${stats.hits}`))
+      ? (isHeavyChaos() ? L(`重火力全开 · 已砸 ${stats.hits} 处`, `Heavy Chaos · ${stats.hits}`) : L(`火力全开 · 已砸 ${stats.hits} 处`, `Chaos ON · ${stats.hits}`))
       : L(`九大折纸 · ${targetFpsLabel()}`, `9-Form · ${targetFpsLabel()}`),
     icon: 'E724',
     check: chaos,
@@ -5201,51 +6806,97 @@ function refreshControl() {
   });
 }
 
-// 对象感知极简右键菜单（不含重复「插件设置…」，仅展示和当前对象直接相关的操作）
+function petTrickLabel(p) {
+  if (p.form === 'plane') return L('特技：360° 翻筋斗回环', 'Trick: 360° Loop');
+  if (p.form === 'dragon') return L('特技：金龙吐珠盘旋', 'Trick: Dragon Pearl Spin');
+  if (p.form === 'butterfly') return L('特技：蝶舞唤伴旋飞', 'Trick: Butterfly Dance');
+  if (p.form === 'crane') return L('特技：折星祈福愈合', 'Trick: Star Blessing');
+  if (p.form === 'frog') return L('特技：360° 后空翻大跳', 'Trick: 360° Backflip');
+  if (p.form === 'boat') return now < p.boatFishUntil ? L('特技：立即提竿收鱼', 'Trick: Reel In Fish') : L('特技：抛锚静水垂钓', 'Trick: Cast Fishing Rod');
+  if (p.form === 'crab') return L('特技：横跳吐泡泡舞', 'Trick: Bubble Dance');
+  if (p.form === 'shuriken') return L('特技：影分身双刃回旋', 'Trick: Twin Shadow Spin');
+  return L('特技：过载冲顶放礼花', 'Trick: Overdrive Firework');
+}
+
+function nextPropKindFor(pr) {
+  const curIdx = PROP_KINDS.indexOf(pr.kind);
+  let nextKind = PROP_KINDS[(curIdx + 1) % PROP_KINDS.length];
+  if (props.some(o => o !== pr && o.kind === nextKind)) {
+    nextKind = PROP_KINDS[(curIdx + 2) % PROP_KINDS.length];
+  }
+  return nextKind;
+}
+
+// 对象感知极简右键菜单（仅 5 行宠物菜单 / 3 行部件菜单，零缺漏、零重字、仅与当前对象有关）
 function refreshMenu() {
   let items = [];
   if (menuCtx.kind === 'pet') {
     const p = planes.find(k => k.slot === menuCtx.slot);
     if (p) {
-      // 展示下一形态速切 + 精选 5 个代表性形态（悬停滚轮可顺滑循环全部 9 种）
-      const nextF = FORMS[(FORMS.indexOf(p.form) + 1) % FORMS.length];
-      items.push({ text: L(`下一形态：${FORM_LABEL[nextF]()}（滚轮可循环）`, `Next: ${FORM_LABEL[nextF]()} (scroll)`), act: `pet_morph:${p.slot}:${nextF}` });
-      for (const f of ['plane', 'dragon', 'butterfly', 'crab', 'boat', 'shuriken']) {
-        if (f === p.form || f === nextF) continue;
-        items.push({ text: L(`折成${FORM_LABEL[f]()}`, `Fold: ${FORM_LABEL[f]()}`), act: `pet_morph:${p.slot}:${f}` });
+      if (p.mode === 'ball') {
+        items.push({ text: L('展开弹力纸团', 'Unfold paper ball'), act: `pet_unball:${p.slot}` });
+      } else if (p.mode === 'perch' && (p.perch?.kind === 'capy' || p.perch?.kind === 'capy_nose')) {
+        items.push({ text: L('从头顶展开起飞', 'Take off'), act: `pet_fly:${p.slot}` });
+        items.push({ text: L('揉成弹力纸团', 'Crumple into ball'), act: `pet_ball:${p.slot}` });
+      } else {
+        items.push({ text: petTrickLabel(p), act: `pet_trick:${p.slot}` });
+        items.push({ text: L('揉成弹力纸团', 'Crumple into ball'), act: `pet_ball:${p.slot}` });
       }
       items.push({ sep: true });
-      if (p.mode === 'ball') items.push({ text: L('展开弹力纸团', 'Unfold paper ball'), act: `pet_unball:${p.slot}` });
-      else if (p.mode === 'perch' && (p.perch?.kind === 'capy' || p.perch?.kind === 'capy_nose')) items.push({ text: L('展开起飞', 'Take off'), act: `pet_fly:${p.slot}` });
-      else items.push({ text: L('揉成弹力纸团', 'Crumple into ball'), act: `pet_ball:${p.slot}` });
+      // 三大折纸派系（天空/水陆/奇幻 3×3=9 全覆盖，每行明确标出点击目标与同系其余项）
+      for (const g of FORM_GROUPS) {
+        const inIdx = g.forms.indexOf(p.form);
+        let target, rest;
+        if (inIdx >= 0) {
+          target = g.forms[(inIdx + 1) % g.forms.length];
+          rest = g.forms.filter(f => f !== p.form && f !== target);
+        } else {
+          const cur = (p.groupCursor?.[g.key] ?? 0) % g.forms.length;
+          target = g.forms[cur];
+          rest = g.forms.filter(f => f !== target);
+        }
+        const prefix = inIdx >= 0 ? g.sameLabel() : L(`折${g.label()}`, `Fold ${g.label()}`);
+        const restStr = rest.map(f => FORM_SHORT[f]()).join(' / ');
+        items.push({
+          text: `${prefix} → ${FORM_SHORT[target]()}（${restStr}）`,
+          act: `pet_morph:${p.slot}:${target}:${g.key}`,
+        });
+      }
     }
   } else if (menuCtx.kind === 'prop') {
     const pr = props.find(k => k.slot === menuCtx.slot);
     if (pr) {
       if (pr.kind === 'fan') {
-        items.push({ text: L(`切风向（${FAN_DIR_LABEL[pr.dir]()} · 滚轮/单击更快）`, `Breeze (${FAN_DIR_LABEL[pr.dir]()})`), act: `prop_action:${pr.slot}` });
+        items.push({ text: L(`切换风向（${FAN_DIR_LABEL[pr.dir]()}）`, `Breeze (${FAN_DIR_LABEL[pr.dir]()})`), act: `prop_action:${pr.slot}` });
       } else if (pr.kind === 'trampoline') {
-        items.push({ text: pr.power > 1.1 ? L('切回标准弹力', 'Standard bounce') : L('切为超级冲天弹力', 'Super bounce'), act: `prop_action:${pr.slot}` });
+        items.push({ text: pr.power > 1.1 ? L('切回标准弹力', 'Standard bounce') : L('切为超级弹力', 'Super bounce'), act: `prop_action:${pr.slot}` });
       } else if (pr.kind === 'portal') {
-        items.push({ text: L('唤一只折纸钻入跃迁', 'Summon pet to warp'), act: `prop_action:${pr.slot}` });
+        items.push({ text: L('唤折纸钻入漩涡', 'Summon pet to warp'), act: `prop_action:${pr.slot}` });
       } else {
-        items.push({ text: L(`清零靶标计分（当前 ${pr.combo}）`, `Reset score (${pr.combo})`), act: `prop_action:${pr.slot}` });
+        items.push({ text: L(`清零计分（当前 ${pr.combo}）`, `Reset score (${pr.combo})`), act: `prop_action:${pr.slot}` });
       }
-      items.push({ text: L('换成下一个折纸部件', 'Swap origami widget'), act: `prop_cycle:${pr.slot}` });
+      const nextKind = nextPropKindFor(pr);
+      const nextSt = PROP_THEMES[((pr.styleIdx || 0) + 1) % PROP_THEMES.length].name();
+      items.push({ text: L(`装扮样式 → ${nextSt}`, `Theme → ${nextSt}`), act: `prop_style:${pr.slot}` });
+      items.push({ text: L(`换成${PROP_LABEL[nextKind]()}`, `Swap to ${PROP_LABEL[nextKind]()}`), act: `prop_cycle:${pr.slot}` });
       items.push({ text: L(`收起${PROP_LABEL[pr.kind]()}`, `Hide ${PROP_LABEL[pr.kind]()}`), act: `prop_hide:${pr.slot}` });
     }
+  } else if (menuCtx.kind === 'corner' && cornerNote) {
+    items = [
+      { text: L('揭开折纸书签角（唤宠飞来）', 'Peel bookmark corner'), act: 'corner_peel' },
+      { text: L('收起书签卷角', 'Dismiss corner'), act: 'corner_hide' },
+    ];
   }
 
   if (!items.length) {
     const chaos = isChaos();
     const sc = totalScars();
     items = [
-      { text: chaos ? L('关闭破坏模式（复原窗口/桌面）', 'Turn off Chaos (Restore all)') : L('开启破坏模式', 'Enable Destruction Mode'), icon: 'E724', act: 'toggle_chaos' },
-      ...(sc > 0 || isHeavyChaos() ? [{ text: isHeavyChaos() ? L(`创可贴修复桌面与窗口（${sc} 处）`, `Repair desktop & windows (${sc})`) : L(`创可贴修复裂纹（${sc} 处）`, `Patch cracks (${sc})`), act: 'wipe' }] : []),
+      { text: chaos ? L('关闭破坏模式（创可贴修复）', 'Turn off Chaos (Patch all)') : L('开启破坏模式', 'Enable Destruction Mode'), icon: 'E724', act: 'toggle_chaos' },
+      ...(sc > 0 ? [{ text: L(`创可贴修复裂纹（${sc} 处）`, `Patch cracks (${sc})`), act: 'wipe' }] : []),
+      { text: L('百变特技表演', 'Stunt Show'), act: 'airshow' },
       { text: L('吹一阵穿堂风', 'Blow cross-wind'), act: 'gust' },
-      props.length
-        ? { text: L('收起全部折纸部件', 'Hide origami widgets'), act: 'props_clear' }
-        : { text: L('摆放弹簧跳板', 'Spawn Trampoline'), act: 'prop:trampoline' },
+      ...(props.length ? [{ text: L('收起全部折纸部件', 'Hide origami widgets'), act: 'props_clear' }] : []),
     ];
   }
 
@@ -5255,7 +6906,7 @@ function refreshMenu() {
   desk.menu(items);
 }
 
-// 单屏极简快捷面板（总高 ~490–595px，展开重度破坏亦一屏尽显无需滚动；无纸条输入框，零 IME 开销）
+// 单屏极简快捷面板（纳入放飞数量 1–4 只、一键机关赛道与昼夜状态，展开重度破坏仍一屏尽显无需滚动）
 function drawPanel() {
   const chaos = isChaos(), heavy = isHeavyChaos(), fxOn = isFxOn();
   const ammoMap = [['mix', L('混合', 'Mix')], ['glass', L('碎玻璃', 'Glass')], ['rip', L('次元洞', 'Rip')], ['scorch', L('焦黑坑', 'Burn')], ['ink', L('彩墨', 'Ink')]];
@@ -5269,41 +6920,45 @@ function drawPanel() {
   ];
   const curForm = formPref();
   const curFormLabel = [...formRow1, ...formRow2].find(([k]) => k === curForm)?.[1] ?? formRow1[0][1];
+  const countOpts = [1, 2, 3, 4].map(n => L(`${n} 只`, `${n} ${n > 1 ? 'Pets' : 'Pet'}`));
+  const curCountLabel = countOpts[planeCount() - 1] ?? countOpts[1];
   const styleOpts = [L('立体折纸', '3D Origami'), L('动漫涂鸦', 'Anime Sketch')];
   const capyCount = capyPeers.length;
   const peerTotal = capyCount + otherPeers.length;
   const linkCapy = on('capy', '1');
 
   const ui = [
-    // 区块 1：形态、画风、视觉特效开关与快捷动作（同一卡内并排按钮，零双层灰框膨胀）
-    { tag: 'title', text: L('百变折纸', 'Origami Pets'), right: chaos ? L(`${heavy ? '拆窗' : '破坏'} · ${totalScars()} 痕`, `${heavy ? 'WinHit' : 'Chaos'} · ${totalScars()}`) : L(`${planes.length} 只 · ${targetFpsLabel()}`, `${planes.length} · ${targetFpsLabel()}`) },
+    // 区块 1：形态、放飞数量（1–4 只）、画风、视觉特效与快捷动作
+    { tag: 'title', text: L('百变折纸', 'Origami Pets'), right: chaos ? L(`${heavy ? '重火' : '破坏'} · ${totalScars()} 痕`, `${heavy ? 'Heavy' : 'Chaos'} · ${totalScars()}`) : `${curFormLabel} · ${targetFpsLabel()}` },
     { tag: 'select', options: formRow1.map(x => x[1]), value: curFormLabel, act: 'form' },
     { tag: 'select', options: formRow2.map(x => x[1]), value: curFormLabel, act: 'form' },
+    { tag: 'select', options: countOpts, value: curCountLabel, act: 'count' },
     { tag: 'select', options: styleOpts, value: isComic() ? styleOpts[1] : styleOpts[0], act: 'style' },
     { tag: 'switch', text: L('视觉特效', 'Visual effects'), check: fxOn, act: 'toggle_fx' },
     { tag: 'button', text: L('百变特技', 'Stunt Show'), act: 'airshow' },
     { tag: 'button', text: L('穿堂风', 'Cross-wind'), act: 'gust' },
     { tag: 'button', text: L('揉纸团', 'Paper Ball'), act: 'ball_all' },
 
-    // 区块 2：桌面折纸小部件（3+2 统一单卡，细线分隔）
-    { tag: 'title', text: L('桌面小部件', 'Origami Widgets'), right: props.length ? `${props.length}/2` : L('滚轮调向', 'Scroll') },
+    // 区块 2：桌面折纸小部件 + 一键「机关赛道」双摆预设
+    { tag: 'title', text: L('桌面小部件', 'Origami Widgets'), right: props.length ? L(`${props.length}/2 · 滚轮调`, `${props.length}/2 · Scroll`) : L('最多 2 件', 'Up to 2') },
     { tag: 'button', text: findProp('fan') ? L('✓ 风车', '✓ Pinwheel') : L('风车', 'Pinwheel'), act: 'prop:fan', check: !!findProp('fan') },
     { tag: 'button', text: findProp('trampoline') ? L('✓ 跳板', '✓ Spring') : L('跳板', 'Spring'), act: 'prop:trampoline', check: !!findProp('trampoline') },
     { tag: 'button', text: findProp('ring') ? L('✓ 花环靶', '✓ Hoop') : L('花环靶', 'Hoop'), act: 'prop:ring', check: !!findProp('ring') },
     { tag: 'line' },
-    { tag: 'button', text: findProp('portal') ? L('✓ 折纸漩涡', '✓ Vortex') : L('折纸漩涡', 'Vortex'), act: 'prop:portal', check: !!findProp('portal') },
-    { tag: 'button', text: findProp('balloon') ? L('✓ 热气球靶', '✓ Balloon') : L('热气球靶', 'Balloon'), act: 'prop:balloon', check: !!findProp('balloon') },
+    { tag: 'button', text: findProp('portal') ? L('✓ 漩涡', '✓ Vortex') : L('漩涡', 'Vortex'), act: 'prop:portal', check: !!findProp('portal') },
+    { tag: 'button', text: findProp('balloon') ? L('✓ 气球', '✓ Balloon') : L('气球', 'Balloon'), act: 'prop:balloon', check: !!findProp('balloon') },
+    { tag: 'button', text: L('机关赛道', 'Course'), act: 'prop_course' },
     ...(props.length ? [{ tag: 'button', text: L('收起', 'Clear'), act: 'props_clear' }] : []),
 
-    // 区块 3：破坏模式（默认 3 秒自动愈合）与跨插件桌宠联动
-    { tag: 'title', text: L('破坏与联动', 'Chaos & Link'), right: peerTotal ? L(`已连 ${peerTotal} 只`, `${peerTotal} peers`) : '' },
-    { tag: 'switch', text: L('破坏模式（默认 3 秒愈合）', 'Chaos mode (3s auto-heal)'), check: chaos, act: 'toggle_chaos', color: chaos ? '#FF6B35' : '' },
+    // 区块 3：破坏模式（3 秒自动愈合）与跨插件桌宠联动
+    { tag: 'title', text: L('破坏与联动', 'Chaos & Link'), right: peerTotal ? L(`已连 ${peerTotal} 只`, `${peerTotal} peers`) : dayPhaseLabel() },
+    { tag: 'switch', text: L('破坏模式（3 秒自动愈合）', 'Chaos mode (3s heal)'), check: chaos, act: 'toggle_chaos', color: chaos ? '#FF6B35' : '' },
   ];
   if (chaos) {
-    ui.push({ tag: 'switch', text: L('重度应用破坏（青蛙顶窗/撞窗）', 'App window chaos (frog heave)'), check: heavy, act: 'toggle_heavy', color: heavy ? '#EF4444' : '' });
+    ui.push({ tag: 'switch', text: L('重火力巨痕（大裂纹+胶带）', 'Heavy decals (mega cracks)'), check: heavy, act: 'toggle_heavy', color: heavy ? '#EF4444' : '' });
     ui.push({ tag: 'select', options: ammoMap.map(x => x[1]), value: ammoMap.find(([k]) => k === ammoMode())?.[1] ?? ammoMap[0][1], act: 'ammo' });
     ui.push({ tag: 'button', text: L('地毯轰炸', 'Carpet Bomb'), act: 'carpet' });
-    ui.push({ tag: 'button', text: heavy ? L('创可贴复原', 'Restore Win') : L('创可贴修复', 'Patch Up'), act: 'wipe' });
+    ui.push({ tag: 'button', text: L('创可贴修复', 'Patch Up'), act: 'wipe' });
   }
   if (linkCapy) {
     if (chaos) ui.push({ tag: 'line' });
@@ -5315,7 +6970,7 @@ function drawPanel() {
   ui.push({
     tag: 'row',
     text: L(`里程 ${Math.round(stats.distM)}m · ${chaos ? '破坏 ' + stats.hits : '打靶 x' + stats.bestCombo}`, `Dist ${Math.round(stats.distM)}m · ${chaos ? 'Hits ' + stats.hits : 'Combo x' + stats.bestCombo}`),
-    right: L(`${targetFpsLabel()} · 设置`, `${targetFpsLabel()} · More`),
+    right: L('更多设置', 'Settings'),
     icon: 'E713',
     act: 'settings',
   });
@@ -5327,9 +6982,34 @@ desk.on('act', ({ act, text }) => {
   now = time();
 
   if (act.startsWith('pet_morph:')) {
-    const [, slot, form] = act.split(':');
+    const [, slot, form, gKey] = act.split(':');
     const p = planes.find(k => k.slot === slot);
-    if (p) { p.morphTo(form); wake(); }
+    if (p) {
+      if (gKey && p.groupCursor) {
+        const g = FORM_GROUPS.find(x => x.key === gKey);
+        if (g) {
+          const gi = g.forms.indexOf(form);
+          if (gi >= 0) p.groupCursor[gKey] = (gi + 1) % g.forms.length;
+        }
+      }
+      p.morphTo(form, { manual: true });
+      refreshMenu();
+      wake();
+    }
+    return;
+  }
+  if (act.startsWith('pet_trick:')) {
+    const p = planes.find(k => k.slot === act.slice(10));
+    if (p) {
+      if (p.form === 'plane') {
+        if (p.mode !== 'glide') p.takeoff((p.vx >= 0 ? 1 : -1) * 340, -240);
+        p.startLoop(p.vx >= 0 ? 1 : -1, false);
+      } else {
+        p.triggerDoubleClickTrick(p.x, p.y);
+      }
+      refreshMenu();
+      wake();
+    }
     return;
   }
   if (act.startsWith('pet_ball:')) {
@@ -5372,6 +7052,11 @@ desk.on('act', ({ act, text }) => {
     }
     return;
   }
+  if (act.startsWith('prop_style:')) {
+    const pr = props.find(k => k.slot === act.slice(11));
+    if (pr) cyclePropStyle(pr);
+    return;
+  }
   if (act.startsWith('prop_cycle:')) {
     const pr = props.find(k => k.slot === act.slice(11));
     if (pr) cyclePropKind(pr);
@@ -5382,10 +7067,34 @@ desk.on('act', ({ act, text }) => {
     if (pr) removeProp(pr);
     return;
   }
+  if (act === 'prop_course') {
+    deployPropCourse();
+    return;
+  }
+  if (act === 'corner_peel') {
+    peelCornerNote(null);
+    return;
+  }
+  if (act === 'corner_hide') {
+    clearCornerNote();
+    nextCornerAt = now + rand(40, 65);
+    return;
+  }
   if (act === 'props_clear') {
     while (props.length) setLayer(props.pop().slot, null);
     menuCtx = { kind: 'bar', slot: '' };
     refreshMenu(); drawPanel(); return;
+  }
+  if (act === 'count') {
+    const n = Math.round(clamp(parseInt(String(text || ''), 10) || 2, 1, 4));
+    const prevLen = planes.length;
+    setOpt('count', n);
+    syncFleet(false);
+    for (let i = prevLen; i < planes.length; i++) {
+      spawnBurst('stars', planes[i].x, planes[i].y);
+    }
+    for (const p of planes) { p.lastKey = ''; p.draw(true); }
+    refreshChrome(); drawPanel(); wake(); return;
   }
 
   if (act === 'toggle_fx') {
@@ -5408,7 +7117,6 @@ desk.on('act', ({ act, text }) => {
   if (act === 'toggle_heavy') {
     const next = !isHeavyChaos();
     setOpt('chaos_tier', next ? 'heavy' : 'normal');
-    if (!next) restoreAppWindows();
     refreshChrome(); drawPanel(); wake(); return;
   }
   if (act === 'ammo') {
@@ -5444,6 +7152,10 @@ desk.on('act', ({ act, text }) => {
       }
       for (const p of planes) {
         if (p.mode === 'respawn') p.finishRespawn();
+        if (chosen === 'party') {
+          p.manualHoldUntil = 0;
+          p.nextAutoMorphAt = now + 24 + p.idx * 11 + rand(0, 8);
+        }
         p.morphTo(p.pickForm(), { silent: p.idx > 0 });
       }
       drawPanel(); wake();
@@ -5491,18 +7203,23 @@ desk.on('set', (changed = {}) => {
     for (const pr of props) { pr.lastKey = ''; drawProp(pr, true); }
   }
   if (!isChaos()) clearAllScars(false);
-  else if (!isHeavyChaos()) restoreAppWindows();
   syncFleet(formChanged);
   if (skinOrStyleChanged) {
     for (const pr of props) { pr.lastKey = ''; drawProp(pr, true); }
     for (const cl of scarClusters) redrawScarCluster(cl);
+    if (cornerNote) drawCornerNote(cornerNote);
   }
   refreshChrome();
   if (panelOpen) drawPanel();
   wake();
 });
 
-desk.on('theme', () => { if (panelOpen) drawPanel(); });
+desk.on('theme', () => {
+  for (const p of planes) {
+    if (p.mode !== 'respawn') { p.lastKey = ''; p.draw(true); }
+  }
+  if (panelOpen) drawPanel();
+});
 desk.on('show', () => { panelOpen = true; cancelAllAimHolds(false); pollCapyPeers(); drawPanel(); });
 desk.on('hide', () => { panelOpen = false; flushStats(true); });
 
@@ -5511,6 +7228,8 @@ desk.on('space', s => {
   const first = !space;
   const geomChanged = first || space.w !== s.w || space.h !== s.h || space.scale !== s.scale;
   const oldDock = prevDock;
+  const oldWinMap = prevWinRects;
+  const oldIsl = prevIsland;
   const nextDock = validRect(s.dock) ? s.dock : null;
   const wins = (s.windows ?? []).filter(validRect);
   spaceWinSig = wins.map(w => `${w.id}:${Math.round(w.x / 8)},${Math.round(w.y / 8)}`).join('|');
@@ -5532,8 +7251,17 @@ desk.on('space', s => {
     refreshControl();
   } else {
     handleDockTransition(oldDock, nextDock);
+    handleWinTransitions(oldWinMap);
+    handleIslandTransition(oldIsl, space.island);
   }
+  const nextWinMap = new Map();
+  for (const w of winField.list) {
+    nextWinMap.set(w.id, { x: w.x, y: w.y, w: w.w, h: w.h, t: now });
+  }
+  prevWinRects = nextWinMap;
+  prevIsland = space.island ? { ...space.island } : null;
   syncScarsWithSpace();
+  syncCornerWithSpace();
   // 关键性能优化：仅在首次或屏幕几何/缩放变化时才重绘小部件，不在每 60ms space 事件里冗余重绘！
   if (geomChanged) {
     for (const pr of props) { pr.lastKey = ''; drawProp(pr, true); }
