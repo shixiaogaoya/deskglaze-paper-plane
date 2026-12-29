@@ -8912,12 +8912,14 @@ function refreshMenu() {
         items.push({ text: L('固定到顶栏', 'Pin to top bar'), act: `pet_pin:${p.slot}` });
       }
       items.push({ sep: true });
-      // 三大折纸派系悬停级联二级菜单（15 模型全部直选且当前项带勾选，零冗长括号拼接）
+      // 三大折纸派系悬停级联二级菜单（15 模型全部直选且当前项带勾选；保留 act 作为旧宿主点击回退）
       for (const g of FORM_GROUPS) {
         const inGroup = g.forms.includes(p.form);
+        const nextForm = inGroup ? g.forms[(g.forms.indexOf(p.form) + 1) % g.forms.length] : g.forms[0];
         items.push({
           text: L(`${g.label()}形态`, `${g.label()} forms`),
           check: inGroup,
+          act: `pet_morph:${p.slot}:${nextForm}:${g.key}`,
           items: g.forms.map(f => ({
             text: FORM_LABEL[f](),
             check: p.form === f,
@@ -8943,6 +8945,7 @@ function refreshMenu() {
       items.push({ sep: true });
       items.push({
         text: L('切换配色样式', 'Color theme'),
+        act: `prop_style_set:${pr.slot}:${((pr.styleIdx || 0) + 1) % PROP_THEMES.length}`,
         items: PROP_THEMES.map((th, ti) => ({
           text: th.name(),
           check: (pr.styleIdx || 0) === ti,
@@ -8951,6 +8954,7 @@ function refreshMenu() {
       });
       items.push({
         text: L('换成其他部件', 'Switch widget'),
+        act: `prop_kind_set:${pr.slot}:${nextPropKindFor(pr)}`,
         items: PROP_KINDS.map(k => ({
           text: PROP_LABEL[k](),
           check: pr.kind === k,

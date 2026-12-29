@@ -43,6 +43,19 @@ bad(!/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(v), 'version 要写成 1.0
 bad(process.argv[2] && process.argv[2] !== `v${v}`, `标签 ${process.argv[2]} 与 version=${v} 不一致`);
 bad(get('js') && !files.some(f => f.name === get('js')), `js=${get('js')} 不在 FILES 里`);
 bad(get('icons') && !get('icons').includes('{@') && !files.some(f => f.name === get('icons')), `icons=${get('icons')} 不在 FILES 里`);
+const iconPath = path.join(root, 'icon.png');
+bad(!fs.existsSync(iconPath) || !fs.lstatSync(iconPath).isFile(), '缺少商店图标 icon.png');
+if (fs.existsSync(iconPath) && fs.lstatSync(iconPath).isFile()) {
+  const iconSize = fs.lstatSync(iconPath).size;
+  bad(iconSize > 64 * 1024, `icon.png (${iconSize} B) 超过 64 KB 商店上限`);
+}
+for (const pName of ['preview.jpg', 'preview.png']) {
+  const pp = path.join(root, pName);
+  if (fs.existsSync(pp) && fs.lstatSync(pp).isFile()) {
+    const pSize = fs.lstatSync(pp).size;
+    bad(pSize > 400 * 1024, `${pName} (${pSize} B) 超过 400 KB 商店上限`);
+  }
+}
 if (errs.length) { console.error(errs.map(e => '✗ ' + e).join('\n')); process.exit(1); }
 
 // 不压缩、时间固定：同样的内容打出来一字不差
