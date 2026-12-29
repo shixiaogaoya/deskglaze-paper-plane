@@ -1,4 +1,4 @@
-// 百变折纸（Origami Pets）v1.1.1：十五大折纸桌宠（3×5 二级派系、1–12 只编队与摇团盲盒重折）、16 图层自适应复合小部件、多宠生态、顶栏免打扰满帧灵动引擎、弹弓大拉距锁定、速度弹性形变与超高速变身（DeskGlaze api=5）
+// 百变折纸（Origami Pets）v1.2.2：十五大折纸桌宠（3×5 二级派系、1–12 只编队与摇团盲盒重折）、16 图层自适应复合小部件、多宠生态、顶栏免打扰满帧灵动引擎、弹弓大拉距锁定、速度弹性形变与超高速变身（DeskGlaze api=5）
 // 架构要点：自适应高帧率（动静分离满刷/休眠零重绘）+ 严格 16 图层上限（复合小部件防爆）+ 单桶正方形位图缓存 + 零主动打扰气泡。
 const L = (zh, en) => (String(desk.lang || '').startsWith('zh') ? zh : en);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -1074,26 +1074,37 @@ function pollCapyPeers() {
 // 保留空操作静音占位，确保任何场景不主动弹窗说话（纸条卡片已按需求彻底移除）
 function showTip() {}
 
-// ---------- 高清动态特效池（fx0, fx1；降频 30Hz 绘制保性能，高数量自动收敛并发，播完即 null） ----------
-function allocFxSlot() {
+// ---------- 高清动态特效池（fx0, fx1；降频 30Hz 绘制保性能，物理投递 bomb/chute 永不被装饰粒子淘汰） ----------
+const isDeliveryBurst = b => b && (b.kind === 'bomb' || b.kind === 'chute');
+function allocFxSlot(isDelivery = false) {
   const maxFx = planes.length > 6 ? 1 : FX_SLOTS.length;
-  while (fxBursts.length >= maxFx) {
-    const oldest = fxBursts.shift();
-    if (oldest) setLayer(oldest.slot, null);
+  const layeredCount = () => fxBursts.filter(b => b.slot).length;
+  const evictDecorative = () => {
+    const idx = fxBursts.findIndex(b => b.slot && !isDeliveryBurst(b));
+    if (idx < 0) return '';
+    const [old] = fxBursts.splice(idx, 1);
+    setLayer(old.slot, null);
+    return old.slot;
+  };
+  while (layeredCount() >= maxFx) {
+    if (!evictDecorative()) break;
   }
-  const used = new Set(fxBursts.map(b => b.slot));
+  const used = new Set(fxBursts.filter(b => b.slot).map(b => b.slot));
   const free = FX_SLOTS.slice(0, maxFx).find(s => !used.has(s));
   if (free) return free;
-  const oldest = fxBursts.shift();
-  if (oldest) setLayer(oldest.slot, null);
-  return oldest?.slot ?? FX_SLOTS[0];
+  const reclaimed = evictDecorative();
+  if (reclaimed) return reclaimed;
+  // 装饰粒子不挤占/淘汰在途炸弹或空投伞；物理投递在槽位全被其他投递占满时走无图层模式保证准时结算 onHit
+  return isDelivery ? '' : null;
 }
 
 function spawnBurst(kind, cx, cy, opts = {}) {
   if (!space || space.full) return;
+  const isDelivery = kind === 'chute' || kind === 'bomb';
   // 关闭视觉特效时，仅保留带物理/回调投递功能的空投伞与轰炸纸团本体，全部粒子/光圈/水波/风带零创建！
-  if (!isFxOn() && kind !== 'chute' && kind !== 'bomb') return;
-  const comic = isComic(), slot = allocFxSlot();
+  if (!isFxOn() && !isDelivery) return;
+  const comic = isComic(), slot = allocFxSlot(isDelivery);
+  if (slot === null) return;
   const mf = morphFile();
   let w = 260, h = 260, dur = 0.56;
   const items = [];
@@ -1189,14 +1200,28 @@ function spawnBurst(kind, cx, cy, opts = {}) {
   }
 }
 
-function clearAllFx() { while (fxBursts.length) setLayer(fxBursts.pop().slot, null); }
+function clearAllFx() {
+  while (fxBursts.length) {
+    const b = fxBursts.pop();
+    if (b?.slot) setLayer(b.slot, null);
+  }
+}
+
+function clearBombBursts() {
+  for (let i = fxBursts.length - 1; i >= 0; i--) {
+    if (fxBursts[i].kind === 'bomb') {
+      const [b] = fxBursts.splice(i, 1);
+      if (b?.slot) setLayer(b.slot, null);
+    }
+  }
+}
 
 function stepFx(dt) {
   if (!fxBursts.length || !space || space.full) return 1000;
   for (let i = fxBursts.length - 1; i >= 0; i--) {
     const b = fxBursts[i];
     const age = now - b.born, t = age / b.dur;
-    if (t >= 1) { setLayer(b.slot, null); fxBursts.splice(i, 1); continue; }
+    if (t >= 1) { if (b.slot) setLayer(b.slot, null); fxBursts.splice(i, 1); continue; }
 
     // 物理步进始终实时平滑，Direct2D 重绘节流在 ~33ms（30Hz），高刷 144Hz 屏幕下也不吃 CPU！
     if (b.kind === 'wind') {
@@ -1210,7 +1235,7 @@ function stepFx(dt) {
         if (!b.hitDone) {
           b.hitDone = true;
           if (b.onHit) b.onHit(b.x + it.x, b.y + it.y);
-          if (capyAck && !it.gift) { setLayer(b.slot, null); fxBursts.splice(i, 1); continue; }
+          if (capyAck && !it.gift) { if (b.slot) setLayer(b.slot, null); fxBursts.splice(i, 1); continue; }
         }
         if (age > 0.3 && b.dur - age > 0.55) b.dur = age + 0.55;
       }
@@ -1224,7 +1249,7 @@ function stepFx(dt) {
         if (!b.hitDone) {
           b.hitDone = true;
           if (b.onHit) b.onHit(b.x + it.x, b.y + it.y);
-          setLayer(b.slot, null); fxBursts.splice(i, 1); continue;
+          if (b.slot) setLayer(b.slot, null); fxBursts.splice(i, 1); continue;
         }
       }
     } else {
@@ -1236,6 +1261,7 @@ function stepFx(dt) {
       }
     }
 
+    if (!b.slot) continue;
     if (b.lastDraw && now - b.lastDraw < 0.036) continue;
     b.lastDraw = now;
 
@@ -1693,7 +1719,7 @@ const PROP_THEMES = [
   { name: () => L('星辉霓虹', 'Starlight'), primary: '#A855F7', accent: '#22D3EE', ribbonA: '#22D3EE', ribbonB: '#F472B6' },
   { name: () => L('翠竹清风', 'Bamboo Mint'), primary: '#10B981', accent: '#14B8A6', ribbonA: '#34D399', ribbonB: '#A7F3D0' },
 ];
-const props = []; // { slot, kind, x, y, baseY, w, h, dir, power, frame, lastDraw, lastShift, phaseOff, combo, lastHit, respawnAt, drag, lastKey, lastPos, wheelCd, styleIdx, failUntil, failDir, failTag, targetedUntil, forceOutcome, lastClickAt }
+const props = []; // { slot, kind, x, y, baseY, w, h, dir, power, frame, lastDraw, lastShift, phaseOff, combo, lastHit, respawnAt, drag, lastKey, lastPos, wheelCd, styleIdx, failUntil, failDir, failTag, targetedUntil, lastClickAt, hitBox }
 let propCourseIdx = 0;
 let lastFleetRingHitAt = 0;
 let propCompositeActive = false;
@@ -1801,7 +1827,7 @@ function makeProp(slot, kind, x, y) {
     combo: 0, lastHit: 0, respawnAt: 0,
     drag: null, lastKey: '', lastPos: '', wheelCd: 0,
     styleIdx: slotNum % PROP_THEMES.length,
-    failUntil: 0, failDir: 1, failTag: '', targetedUntil: 0, forceOutcome: '',
+    failUntil: 0, failDir: 1, failTag: '', targetedUntil: 0, hitBox: null,
   };
 }
 
@@ -2268,6 +2294,7 @@ function buildPropVisual(pr, force = false, forComposite = false) {
       draw.push(`text ${n1(cw / 2 - 22)} 2 44 14 11 c #FFFFFF ★${pr.combo}`);
     }
   }
+  pr.hitBox = { x: lx, y: ly, w: cw, h: ch };
   return { visible: true, lx, ly, cw, ch, key, posStr, draw };
 }
 
@@ -2343,16 +2370,37 @@ function drawProp(pr, force = false) {
   setLayer(pr.slot, { x: vis.lx, y: vis.ly, w: vis.cw, h: vis.ch, hit: true, draw: vis.draw });
 }
 
+const lastHoveredPropByGroup = { props_grp0: '', props_grp1: '' };
 function findPropInGroup(grpSlot, x, y) {
   const candidates = (propGroupMembers[grpSlot]?.length ? propGroupMembers[grpSlot] : props)
     .filter(pr => !(pr.kind === 'balloon' && now < pr.respawnAt));
   if (!candidates.length) return null;
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return candidates[0];
-  let best = null, bestDist = 1e9;
-  for (const pr of candidates) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    const remembered = lastHoveredPropByGroup[grpSlot];
+    if (remembered) {
+      const hit = candidates.find(pr => pr.slot === remembered);
+      if (hit) return hit;
+    }
+    if (menuCtx.kind === 'prop' && menuCtx.slot) {
+      const hit = candidates.find(pr => pr.slot === menuCtx.slot);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const pr = candidates[i], hb = pr.hitBox;
+    if (hb && x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) {
+      lastHoveredPropByGroup[grpSlot] = pr.slot;
+      return pr;
+    }
+  }
+  let best = null, bestDist = 96;
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const pr = candidates[i];
     const d = Math.hypot(x - pr.x, y - pr.y);
     if (d < bestDist) { bestDist = d; best = pr; }
   }
+  if (best) lastHoveredPropByGroup[grpSlot] = best.slot;
   return best;
 }
 
@@ -2431,9 +2479,9 @@ function drawAim(plane) {
   const pct = clamp(rawPull / SLING_MAX_RAW_PULL, 0, 1);
   if (pct >= 0.85) {
     if (!plane.overloadAt) plane.overloadAt = now;
-    if (!plane.onFire && now - plane.overloadAt >= 0.50) {
+    if (now - plane.overloadAt >= 0.50) {
       plane.onFire = true;
-      plane.fireUntil = now + 4.4;
+      plane.fireUntil = Math.max(plane.fireUntil || 0, now + 4.4);
     }
   } else {
     plane.overloadAt = 0;
@@ -2931,6 +2979,12 @@ class Plane {
     }
     this.drag = null;
     clearAimLayer(this.slot);
+    this.onFire = false;
+    this.fireUntil = 0;
+    this.overloadAt = 0;
+    this.carpetMode = false;
+    this.bombTarget = null;
+    this.shurikenCloneUntil = 0;
     this.mode = 'perch';
     const spot = pickTopBarAnchor(this.idx, this.pinnedBarX);
     this.perch = { kind: 'topbar', l: spot.l, r: spot.r, y: spot.y, onBar: spot.onBar };
@@ -4066,7 +4120,7 @@ class Plane {
     this.vx = vx; this.vy = vy;
     this.ang = Math.atan2(vy, vx);
     if (this.form === 'shuriken') this.ricochetsLeft = 4;
-    if (this.form === 'rocket') this.rocketEnd = now + 2.95;
+    if (this.form === 'rocket' && !(this.rocketEnd > now)) this.rocketEnd = now + 2.95;
     this.trail.length = 0;
     this.lastKey = '';
     if (bubble) showTip(this.x, this.y - 24, bubble, 1.8);
@@ -4089,15 +4143,17 @@ class Plane {
     if (menuCtx.kind === 'pet' && menuCtx.slot === this.slot) refreshMenu();
   }
 
-  unfoldFromBall() {
-    if (this.ballForceMorph) {
+  unfoldFromBall(opts = {}) {
+    if (opts.restoreOriginal) {
+      this.ballForceMorph = false;
+    } else if (this.ballForceMorph) {
       this.refoldFromShakeBall({ inHand: false });
       return;
     }
     this.mode = 'glide';
     const nvx = (this.vx >= 0 ? 1 : -1) * rand(280, 420);
     const nvy = -rand(210, 320);
-    if (isMixPref() && isAutoMorph() && now >= this.manualHoldUntil && Math.random() < 0.72) {
+    if (!opts.restoreOriginal && isMixPref() && isAutoMorph() && now >= this.manualHoldUntil && Math.random() < 0.72) {
       const nearFloor = space && this.y > floorY(space) - 135;
       const pool = nearFloor
         ? ['frog', 'crab', 'boat', 'koi', 'fox', 'plane', 'butterfly', 'crane']
@@ -4265,8 +4321,6 @@ class Plane {
   }
 
   rollPropFail(pr, baseRate) {
-    if (pr?.forceOutcome === 'fail') return true;
-    if (pr?.forceOutcome === 'pass') return false;
     const rate = (now < this.crownUntil) ? baseRate * 0.45 : baseRate;
     return Math.random() < rate;
   }
@@ -4347,7 +4401,7 @@ class Plane {
     pr.failUntil = now + 0.88;
     pr.failDir = this.vx >= 0 ? 1 : -1;
     const canSnag = ['plane', 'crane', 'butterfly', 'frog'].includes(this.form) && this.mode !== 'ball';
-    const doSnag = canSnag && (pr.forceOutcome === 'fail' ? (this.form === 'crane' || this.form === 'butterfly' || Math.random() < 0.48) : Math.random() < 0.42);
+    const doSnag = canSnag && Math.random() < 0.42;
     pr.failTag = doSnag ? L('卡住!', 'SNAG!') : 'MISS!';
     pr.lastKey = '';
     drawProp(pr, true);
@@ -4542,7 +4596,7 @@ class Plane {
         const distB = Math.hypot(this.x - pr.x, this.y - (pr.y + 4));
         if (distB < 48) {
           this.ringCd = now + 0.70;
-          const canMissBal = pr.forceOutcome === 'fail' || !(this.form === 'shuriken' || this.onFire || this.form === 'swallow');
+          const canMissBal = !(this.form === 'shuriken' || this.onFire || this.form === 'swallow');
           if (canMissBal && this.rollPropFail(pr, distB >= 34 ? 0.38 : 0.24)) {
             const dodgeDir = this.vx >= 0 ? 1 : -1;
             pr.failUntil = now + 0.90;
@@ -5269,7 +5323,10 @@ class Plane {
       } else if (d.kind === 'rocket_charge') {
         const pct = clamp((now - d.startT) / 0.95, 0.08, 1);
         this.ang = d.aimAng ?? (-Math.PI / 2);
-        if (pct > 0.72) this.onFire = true;
+        if (pct > 0.72) {
+          this.onFire = true;
+          this.fireUntil = Math.max(this.fireUntil || 0, now + 4.0);
+        }
         drawRocketCharge(this);
         this.draw(true);
       } else if (d.kind === 'glove_carry') {
@@ -5326,6 +5383,7 @@ class Plane {
         this.lastKey = '';
       } else {
         this.perch.l = safeL; this.perch.r = safeR; this.perch.y = baseY; this.perch.onBar = anchor.onBar;
+        if (Number.isFinite(this.tbTargetX)) this.tbTargetX = clamp(this.tbTargetX, safeL, safeR);
       }
 
       if (this.tbState === 'rest') {
@@ -5415,8 +5473,9 @@ class Plane {
 
       if (this.form === 'dragon') this.updateDragonSpine(dt);
 
-      const reached = this.tbState !== 'move' || Math.abs((this.tbTargetX || anchor.x) - this.x) <= 3.5;
-      if (now >= this.tbUntil && reached) {
+      const clampedTx = clamp(Number.isFinite(this.tbTargetX) ? this.tbTargetX : anchor.x, safeL, safeR);
+      const reached = this.tbState !== 'move' || Math.abs(clampedTx - this.x) <= 3.5;
+      if ((now >= this.tbUntil && reached) || now >= this.tbUntil + 1.8) {
         this.tbState = 'rest';
         this.vx = 0; this.vy = 0;
         this.x = clamp(this.x, safeL, safeR);
@@ -7752,6 +7811,16 @@ function startAirshow() {
   wake();
 }
 
+function stopChaosActivities(withHealFx = true) {
+  clearAllScars(withHealFx);
+  clearCornerNote();
+  clearBombBursts();
+  for (const p of planes) {
+    p.carpetMode = false;
+    p.bombTarget = null;
+  }
+}
+
 function startCarpetBombing() {
   if (!space || space.full || !planes.length) return;
   if (!isChaos()) { setOpt('chaos', '1'); refreshChrome(); }
@@ -7810,6 +7879,8 @@ function loop() {
 
   if (!space || space.full || space.idle) {
     if (fxBursts.length) clearAllFx();
+    cancelAllAimHolds(false);
+    if (activePropDrag) { activePropDrag.drag = null; activePropDrag = null; }
     clearAimLayer();
     flushStats(true);
     timer = setTimeout(loop, 1000);
@@ -7936,9 +8007,32 @@ function detectDragShake(d, x, y, t) {
 }
 
 // ---------- 图层鼠标事件（小部件滚轮秒切 + 免点击滑流/旋风/指针互动 + 1:1 挥甩 + 折纸弹弓 + 摇晃折纸换模） ----------
+function updatePlaneSlingshot(p, d, cx, cy) {
+  const forkY = d.anchorY - 20;
+  const rx = cx - d.anchorX, ry = cy - forkY, r = Math.hypot(rx, ry);
+  d.rawPull = r;
+  if (r > 1) {
+    d.pullDirX = -rx / r;
+    d.pullDirY = -ry / r;
+  } else {
+    d.pullDirX = NaN;
+    d.pullDirY = NaN;
+  }
+  const cl = slingshotVisualDist(r);
+  p.x = clamp(r > 1 ? d.anchorX + (rx / r) * cl : cx, 12, space.w - 12);
+  p.y = clamp(r > 1 ? forkY + (ry / r) * cl : cy, barTop(space) + 12, floorY(space) - 12);
+  if (r >= 12) p.ang = Math.atan2(-ry, -rx);
+}
+
 desk.on('layer', e => {
-  if (!space || space.full) return;
   now = time();
+  if (!space || space.full) {
+    if (e.type === 'up' || e.type === 'cancel') {
+      cancelAllAimHolds(false);
+      if (activePropDrag) { activePropDrag.drag = null; activePropDrag = null; }
+    }
+    return;
+  }
   // 任何桌面图层收到鼠标按下事件时，宿主必然已收起面板；同步复位 panelOpen 彻底杜绝残留自锁！
   if (e.type === 'down') panelOpen = false;
 
@@ -7969,6 +8063,7 @@ desk.on('layer', e => {
       setMenuContext('prop', pr.slot);
       if (e.button === 1) return;
     } else if (e.type === 'leave') {
+      if (isPropGrp) lastHoveredPropByGroup[e.name] = '';
       scheduleMenuReset(pr.slot);
       return;
     }
@@ -8417,22 +8512,21 @@ desk.on('layer', e => {
     // 5) 经典纸飞机：0.30s 内拉出 >= 18px 立即锁定弹弓（大拉距 250/420px/跨屏永不切白手套！）；原地按住 >= 0.30s (<18px) 才切白手套
     const tm = throwMode();
     const dispFromStart = Math.hypot(e.x - d.startX, e.y - d.startY);
-    if ((tm === 'hybrid' || tm === 'slingshot') && !d.slingshot && !d.slingshotLocked && dispFromStart >= 18 && (now - d.startT < 0.30)) {
-      d.slingshot = true;
-      d.slingshotLocked = true;
+    if ((tm === 'hybrid' || tm === 'slingshot') && !d.slingshot && !d.slingshotLocked) {
+      if (dispFromStart >= 18 && (now - d.startT < 0.36)) {
+        d.slingshot = true;
+        d.slingshotLocked = true;
+      } else if (now - d.startT >= 0.30 && (d.maxDisp || 0) < 18) {
+        d.kind = 'glove_carry';
+        clearAimLayer(p.slot);
+        p.x = clamp(e.x, 28, space.w - 28);
+        p.y = clamp(e.y, 18, floorY(space) - 20);
+        p.draw(true);
+        return;
+      }
     }
     if (d.slingshot) {
-      const forkY = d.anchorY - 20;
-      const rx = e.x - d.anchorX, ry = e.y - forkY, r = Math.hypot(rx, ry);
-      d.rawPull = r;
-      if (r > 1) {
-        d.pullDirX = -rx / r;
-        d.pullDirY = -ry / r;
-      }
-      const cl = slingshotVisualDist(r);
-      p.x = clamp(r > 1 ? d.anchorX + (rx / r) * cl : e.x, 12, space.w - 12);
-      p.y = clamp(r > 1 ? forkY + (ry / r) * cl : e.y, barTop(space) + 12, floorY(space) - 12);
-      if (r >= 12) p.ang = Math.atan2(-ry, -rx);
+      updatePlaneSlingshot(p, d, e.x, e.y);
       p.draw(true);
       drawAim(p);
     } else {
@@ -8604,6 +8698,7 @@ desk.on('layer', e => {
       const ang = d.aimAng ?? (-Math.PI / 2);
       const spd = 620 + pct * 1030;
       p.rocketEnd = now + (1.6 + pct * 1.4);
+      if (p.onFire) p.fireUntil = now + (2.0 + pct * 1.8);
       p.takeoff(Math.cos(ang) * spd, Math.sin(ang) * spd);
       spawnBurst(pct > 0.7 ? 'firework' : 'stars', p.x, p.y + 18);
       wake(); return;
@@ -8643,18 +8738,21 @@ desk.on('layer', e => {
     }
 
     if (d.slingshot) {
+      if (Number.isFinite(e.x) && Number.isFinite(e.y)) updatePlaneSlingshot(p, d, endX, endY);
       const forkY = d.anchorY - 20;
       const dx = d.anchorX - p.x, dy = forkY - p.y, visPull = Math.hypot(dx, dy);
-      const rawPull = d.rawPull || visPull;
+      const rawPull = Number.isFinite(d.rawPull) ? d.rawPull : visPull;
       if (rawPull < 24 || (visPull < 1 && !Number.isFinite(d.pullDirX))) {
         p.mode = 'hover'; p.hoverUntil = now + 1.4;
         p.onFire = false;
+        p.fireUntil = 0;
         p.draw(true); wake(); return;
       }
       const ux = Number.isFinite(d.pullDirX) ? d.pullDirX : (dx / visPull);
       const uy = Number.isFinite(d.pullDirY) ? d.pullDirY : (dy / visPull);
       const power = slingshotLaunchPower(rawPull, spec);
       const vx = ux * power, vy = uy * power;
+      if (p.onFire) p.fireUntil = now + 4.4;
       p.takeoff(vx, vy);
       if (p.model === 'boomerang') { p.homeX = d.anchorX; p.homeY = forkY; p.returnActive = true; }
       if (isChaos() && rawPull >= 56 && Number.isFinite(d.reticleX) && Number.isFinite(d.reticleY)) {
@@ -9173,7 +9271,7 @@ desk.on('act', ({ act, text }) => {
   }
   if (act.startsWith('pet_unball:')) {
     const p = planes.find(k => k.slot === act.slice(11));
-    if (p) { p.unfoldFromBall(); wake(); }
+    if (p) { p.unfoldFromBall({ restoreOriginal: true }); wake(); }
     return;
   }
   if (act.startsWith('pet_fly:')) {
@@ -9376,8 +9474,7 @@ desk.on('act', ({ act, text }) => {
     const next = !isChaos();
     setOpt('chaos', next ? '1' : '0');
     if (!next) {
-      clearAllScars(true);
-      clearCornerNote();
+      stopChaosActivities(true);
     } else {
       syncCornerWithSpace();
       if (planes[0]) showTip(planes[0].x, planes[0].y - 26, L('破坏模式开启！瞄准红框指哪炸哪！', 'Chaos ON! Aim crosshair & smash!'), 2.2);
@@ -9449,7 +9546,11 @@ desk.on('act', ({ act, text }) => {
   if (act === 'ball_all') {
     for (const p of planes) {
       if (p.mode === 'respawn') p.finishRespawn();
-      p.crumpleToBall(rand(-440, 440), -rand(280, 440), '', { forceMorph: true });
+      if (roamMode() === 'topbar' || p.pinnedTopBar) {
+        p.refoldFromShakeBall({ inHand: false });
+      } else {
+        p.crumpleToBall(rand(-440, 440), -rand(280, 440), '', { forceMorph: true });
+      }
     }
     wake(); return;
   }
@@ -9480,8 +9581,9 @@ desk.on('set', (changed = {}) => {
     for (const p of planes) { p.trail.length = 0; p.lastKey = ''; p.draw(true); }
     for (const pr of props) { pr.lastKey = ''; drawProp(pr, true); }
   }
-  if (!isChaos()) clearAllScars(false);
+  if (!isChaos()) stopChaosActivities(false);
   if (!canShowCornerNote()) clearCornerNote();
+  else syncCornerWithSpace();
   if (roamChanged) {
     if (roamMode() === 'topbar') {
       clearCornerNote();
@@ -9752,6 +9854,11 @@ if (!desk.storage.get('v14_scars_fade', false)) {
 if (!desk.storage.get('v15_party_default', false)) {
   desk.storage.set('v15_party_default', true);
   if (!extraFormPref && (!desk.settings.form || String(desk.settings.form) === 'plane')) setOpt('form', 'party');
+}
+// 一次性迁移 v1.0.1 遗留 extraForm 偏好至新二级派系字段
+if (extraFormPref && FORMS.includes(extraFormPref) && !desk.storage.get('v122_extra_migrated', false)) {
+  desk.storage.set('v122_extra_migrated', true);
+  if (!desk.settings.form || String(desk.settings.form) === 'party') setFormPref(extraFormPref);
 }
 refreshChrome();
 syncFleet(true);

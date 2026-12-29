@@ -43,17 +43,38 @@ bad(!/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(v), 'version 要写成 1.0
 bad(process.argv[2] && process.argv[2] !== `v${v}`, `标签 ${process.argv[2]} 与 version=${v} 不一致`);
 bad(get('js') && !files.some(f => f.name === get('js')), `js=${get('js')} 不在 FILES 里`);
 bad(get('icons') && !get('icons').includes('{@') && !files.some(f => f.name === get('icons')), `icons=${get('icons')} 不在 FILES 里`);
+const getLang = (k, lang) => ini.split(/\r?\n/).find(l => l.startsWith(`${k}.${lang}=`))?.slice(k.length + lang.length + 2).trim() ?? '';
+for (const [k, max, val] of [['name', 24, get('name')], ['name.en', 24, getLang('name', 'en')], ['desc', 40, get('desc')], ['desc.en', 80, getLang('desc', 'en')], ['author', 24, get('author')]]) {
+  if (val) bad([...val].length > max, `${k} 超过 ${max} 字上限`);
+}
+const imgDims = b => {
+  if (b.length > 24 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return ['.png', b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (b[0] === 0xFF && b[1] === 0xD8) {
+    for (let i = 2; i + 9 < b.length && b[i] === 0xFF;) {
+      const m = b[i + 1];
+      if (m >= 0xC0 && m <= 0xCF && ![0xC4, 0xC8, 0xCC].includes(m)) return ['.jpg', b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+      i += 2 + b.readUInt16BE(i + 2);
+    }
+  }
+  return null;
+};
 const iconPath = path.join(root, 'icon.png');
 bad(!fs.existsSync(iconPath) || !fs.lstatSync(iconPath).isFile(), '缺少商店图标 icon.png');
 if (fs.existsSync(iconPath) && fs.lstatSync(iconPath).isFile()) {
-  const iconSize = fs.lstatSync(iconPath).size;
-  bad(iconSize > 64 * 1024, `icon.png (${iconSize} B) 超过 64 KB 商店上限`);
+  const buf = fs.readFileSync(iconPath);
+  const d = imgDims(buf);
+  bad(!d || d[0] !== '.png', 'icon.png 不是有效 PNG');
+  if (d) bad(!(d[1] === d[2] && d[1] >= 128 && d[1] <= 512), `icon.png 尺寸不合规范: ${d[1]}×${d[2]}`);
+  bad(buf.length > 64 * 1024, `icon.png (${buf.length} B) 超过 64 KB 商店上限`);
 }
 for (const pName of ['preview.jpg', 'preview.png']) {
   const pp = path.join(root, pName);
   if (fs.existsSync(pp) && fs.lstatSync(pp).isFile()) {
-    const pSize = fs.lstatSync(pp).size;
-    bad(pSize > 400 * 1024, `${pName} (${pSize} B) 超过 400 KB 商店上限`);
+    const buf = fs.readFileSync(pp);
+    const d = imgDims(buf);
+    bad(!d || d[0] !== path.extname(pName), `${pName} 格式无效`);
+    if (d) bad(!(d[1] === d[2] * 2 && d[1] >= 480 && d[1] <= 1440), `${pName} 尺寸不合 2:1 规范: ${d[1]}×${d[2]}`);
+    bad(buf.length > 400 * 1024, `${pName} (${buf.length} B) 超过 400 KB 商店上限`);
   }
 }
 if (errs.length) { console.error(errs.map(e => '✗ ' + e).join('\n')); process.exit(1); }
