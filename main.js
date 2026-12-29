@@ -1251,28 +1251,17 @@ function stepDeliveries() {
       const rawY = d.y0 + 108 * age;
       const curY = Math.min(rawY, d.targetY);
       if (rawY >= d.targetY) {
+        const slot = d.slot; d.slot = '';
+        if (slot) setLayer(slot, null);
+        const idx = deliveries.indexOf(d);
+        if (idx >= 0) deliveries.splice(idx, 1);
         if (!d.hitDone) {
           d.hitDone = true;
           const cb = d.onHit;
           d.onHit = null;
-          if ((capyAck && !d.gift) || age >= d.dur) {
-            const slot = d.slot; d.slot = '';
-            if (slot) setLayer(slot, null);
-            const idx = deliveries.indexOf(d);
-            if (idx >= 0) deliveries.splice(idx, 1);
-            if (cb) cb(d.x + curX, d.y + d.targetY);
-            continue;
-          }
-          if (d.dur - age > 0.55) d.dur = age + 0.55;
           if (cb) cb(d.x + curX, d.y + d.targetY);
         }
-        if (age >= d.dur) {
-          const slot = d.slot; d.slot = '';
-          if (slot) setLayer(slot, null);
-          const idx = deliveries.indexOf(d);
-          if (idx >= 0) deliveries.splice(idx, 1);
-          continue;
-        }
+        continue;
       }
       if (!d.slot) continue;
       if (d.lastDraw && now - d.lastDraw < 0.036) continue;
@@ -2508,8 +2497,9 @@ function predictBallistic(plane, ax, ay, vx0, vy0) {
 
 // 弹弓渐进阻尼皮筋拉距与 420px 大拉距蓄力初速映射（满蓄 1550–1950 px/s）
 const SLING_MAX_RAW_PULL = 420;
-const PLANE_HOLD_GLOVE_SEC = 0.30;
+const PLANE_HOLD_GLOVE_MS = 300;
 const PLANE_SLING_DISP = 18;
+const holdElapsedMs = d => Date.now() - (d.startMs ?? Math.round(d.startT * 1000));
 const slingshotVisualDist = r => Math.min(300, r <= 185 ? r : 185 + (r - 185) * 0.36);
 function slingshotLaunchPower(rawPull, spec) {
   const eff = clamp(rawPull, 0, SLING_MAX_RAW_PULL);
@@ -5379,8 +5369,8 @@ class Plane {
         this.draw(true);
         return motionMs(true);
       }
-      // 纸飞机混合模式原地长按 >= 0.30s 且期间最大位移 < 18px（且未锁定弹弓）-> 自动切白手套自由全屏拖动
-      if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && (now - d.startT >= PLANE_HOLD_GLOVE_SEC) && (d.maxDisp || 0) < PLANE_SLING_DISP) {
+      // 纸飞机混合模式原地长按 >= 300ms 且期间最大位移 < 18px（且未锁定弹弓）-> 自动切白手套自由全屏拖动
+      if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && holdElapsedMs(d) >= PLANE_HOLD_GLOVE_MS && (d.maxDisp || 0) < PLANE_SLING_DISP) {
         d.kind = 'glove_carry';
         clearAimLayer(this.slot);
         this.draw(true);
@@ -7963,6 +7953,7 @@ function loop() {
   if (!space || space.full || space.idle) {
     if (fxBursts.length) clearAllFx();
     if (deliveries.length) detachDeliverySlots();
+    clearPropHoverCache();
     cancelAllAimHolds(false);
     if (activePropDrag) { activePropDrag.drag = null; activePropDrag = null; }
     clearAimLayer();
@@ -8113,6 +8104,9 @@ function updatePlaneSlingshot(p, d, cx, cy) {
 desk.on('layer', e => {
   now = time();
   if (!space || space.full) {
+    if (e.type === 'leave' && (e.name === 'props_grp0' || e.name === 'props_grp1')) {
+      clearPropHoverCache();
+    }
     if (e.type === 'up' || e.type === 'cancel') {
       cancelAllAimHolds(false);
       if (activePropDrag) { activePropDrag.drag = null; activePropDrag = null; }
@@ -8602,12 +8596,12 @@ desk.on('layer', e => {
       return;
     }
 
-    // 5) 经典纸飞机：统一 0.30s 临界区；先判长按是否已在 prevMaxDisp < 18 时成熟，杜绝定时器调度竞态
+    // 5) 经典纸飞机：整数毫秒统一 300ms 临界区；先判长按是否已在 prevMaxDisp < 18 时成熟，杜绝浮点误差与定时器竞态
     const tm = throwMode();
     const dispFromStart = Math.hypot(e.x - d.startX, e.y - d.startY);
-    const elapsed = now - d.startT;
+    const elapsedMs = holdElapsedMs(d);
     if ((tm === 'hybrid' || tm === 'slingshot') && !d.slingshot && !d.slingshotLocked) {
-      if (tm === 'hybrid' && elapsed >= PLANE_HOLD_GLOVE_SEC && prevMaxDisp < PLANE_SLING_DISP) {
+      if (tm === 'hybrid' && elapsedMs >= PLANE_HOLD_GLOVE_MS && prevMaxDisp < PLANE_SLING_DISP) {
         d.kind = 'glove_carry';
         clearAimLayer(p.slot);
         p.x = clamp(e.x, 28, space.w - 28);
@@ -8615,7 +8609,7 @@ desk.on('layer', e => {
         p.draw(true);
         return;
       }
-      if (dispFromStart >= PLANE_SLING_DISP && (tm === 'slingshot' || elapsed < PLANE_HOLD_GLOVE_SEC)) {
+      if (dispFromStart >= PLANE_SLING_DISP && (tm === 'slingshot' || elapsedMs < PLANE_HOLD_GLOVE_MS)) {
         d.slingshot = true;
         d.slingshotLocked = true;
       }
@@ -8650,7 +8644,7 @@ desk.on('layer', e => {
     const endY = Number.isFinite(e.y) ? e.y : p.y;
     const netDist = Math.hypot(endX - d.startX, endY - d.startY);
     const spec = MODEL_SPEC[p.model];
-    if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && held >= PLANE_HOLD_GLOVE_SEC && (d.maxDisp || 0) < PLANE_SLING_DISP) {
+    if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && holdElapsedMs(d) >= PLANE_HOLD_GLOVE_MS && (d.maxDisp || 0) < PLANE_SLING_DISP) {
       d.kind = 'glove_carry';
     }
 
@@ -8886,7 +8880,7 @@ function beginFormHold(p, x, y, prevMode) {
   p.boatHover = null; p.crabHover = null;
   p.boatFishUntil = 0; p.crabDanceUntil = 0;
   const base = {
-    startX: x, startY: y, curX: x, curY: y, baseX: p.x, baseY: p.y, startT: now,
+    startX: x, startY: y, curX: x, curY: y, baseX: p.x, baseY: p.y, startT: now, startMs: Date.now(),
     downOffsetX: x - p.x,
     lastMoveT: now, winSig: spaceWinSig, swingDeg: 0,
     prevMode, prevPerch, moveVx: 0,
@@ -9757,6 +9751,7 @@ desk.on('space', s => {
   prevIsland = space.island ? { ...space.island } : null;
   syncScarsWithSpace();
   syncCornerWithSpace();
+  if (space.full || space.idle) clearPropHoverCache();
   // 关键性能优化：仅在首次或屏幕几何/缩放变化时才重绘小部件，不在每 60ms space 事件里冗余重绘！
   if (geomChanged) {
     if (isCompositePropsMode()) drawCompositeProps(true);
@@ -9953,10 +9948,12 @@ if (!desk.storage.get('v15_party_default', false)) {
   desk.storage.set('v15_party_default', true);
   if (!extraFormPref && (!desk.settings.form || String(desk.settings.form) === 'plane')) setOpt('form', 'party');
 }
-// 一次性迁移 v1.0.1 遗留 extraForm 或旧版直接形态至新二级派系字段，不覆盖已使用新派系配置的用户
+// 一次性迁移 v1.0.1 遗留 extraForm 或旧版直接形态至新二级派系字段，不覆盖已使用新派系配置的用户（忽略宿主默认填充的 mix）
+const nonDefaultSubForm = [desk.settings.form_sky, desk.settings.form_land, desk.settings.form_stunt]
+  .some(v => v && String(v) !== 'mix');
 const hasNewFactionSetting = ['sky_mix', 'land_mix', 'stunt_mix'].includes(String(desk.settings.form || ''))
-  || Boolean(desk.settings.form_sky || desk.settings.form_land || desk.settings.form_stunt);
-if (!desk.storage.get('v123_extra_migrated', false)) {
+  || nonDefaultSubForm;
+if (!desk.storage.get('v124_extra_migrated', false)) {
   if (!hasNewFactionSetting) {
     if (extraFormPref && FORMS.includes(extraFormPref)) {
       setFormPref(extraFormPref);
@@ -9964,7 +9961,7 @@ if (!desk.storage.get('v123_extra_migrated', false)) {
       setFormPref(String(desk.settings.form));
     }
   }
-  desk.storage.set('v123_extra_migrated', true);
+  desk.storage.set('v124_extra_migrated', true);
 }
 refreshChrome();
 syncFleet(true);

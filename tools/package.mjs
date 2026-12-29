@@ -93,6 +93,7 @@ for (const { name, data } of files) {
 const d = Buffer.concat(dir), e = Buffer.alloc(22);
 e.write('PK\x05\x06', 'latin1'); e.writeUInt16LE(files.length, 8); e.writeUInt16LE(files.length, 10); e.writeUInt32LE(d.length, 12); e.writeUInt32LE(at, 16);
 
+fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const made = [[`${ID}-${v}.zip`, Buffer.concat([...body, d, e])], ...PICS.filter(p => fs.existsSync(path.join(root, p))).map(p => [p, fs.readFileSync(path.join(root, p))])];
 const sums = made.map(([n, b]) => { fs.writeFileSync(path.join(out, n), b); return `${createHash('sha256').update(b).digest('hex')}  ${n}\n`; }).join('');
