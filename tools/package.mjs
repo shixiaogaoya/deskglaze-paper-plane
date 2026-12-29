@@ -36,7 +36,12 @@ const files = FILES.flatMap(name => {
 }).sort((a, b) => a.name < b.name ? -1 : 1);
 bad(files.length > 20, '最多 20 个文件');
 bad(files.reduce((n, f) => n + f.data.length, 0) > 20 << 20, '所有文件加起来超过 20 MB');
-const ini = files.find(f => f.name === 'plugin.ini')?.data.toString('utf8') ?? '', get = k => ini.split(/\r?\n/).find(l => l.startsWith(k + '='))?.slice(k.length + 1).trim() ?? '';
+const rawIni = files.find(f => f.name === 'plugin.ini')?.data;
+let ini = '';
+if (rawIni) {
+  try { ini = new TextDecoder('utf-8', { fatal: true }).decode(rawIni); } catch { errs.push('plugin.ini 必须是 UTF-8 编码'); }
+}
+const get = k => ini.replace(/^\ufeff/, '').split(/\r?\n/).find(l => l.startsWith(k + '='))?.slice(k.length + 1).trim() ?? '';
 for (const k of ['name', 'desc', 'author', 'version', 'api']) bad(!get(k), `plugin.ini 缺少 ${k}=`);
 const v = get('version');
 bad(!/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(v), 'version 要写成 1.0.0 这样的三段');
@@ -46,6 +51,23 @@ bad(get('icons') && !get('icons').includes('{@') && !files.some(f => f.name === 
 const getLang = (k, lang) => ini.split(/\r?\n/).find(l => l.startsWith(`${k}.${lang}=`))?.slice(k.length + lang.length + 2).trim() ?? '';
 for (const [k, max, val] of [['name', 24, get('name')], ['name.en', 24, getLang('name', 'en')], ['desc', 40, get('desc')], ['desc.en', 80, getLang('desc', 'en')], ['author', 24, get('author')]]) {
   if (val) bad([...val].length > max, `${k} 超过 ${max} 字上限`);
+}
+const BAD_PROSE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+const iniLines = ini.replace(/^\ufeff/, '').split(/\r?\n/).filter(l => !l.startsWith('#') && l.includes('=')).map(l => {
+  const i = l.indexOf('='), [k, ...c] = l.slice(0, i).trim().split('.'), raw = l.slice(i + 1);
+  return { k, lang: c.join('.'), v: raw.trim(), raw };
+});
+for (const [k, maxLines, maxZh, maxEn] of [['about', 8, 200, 360], ['note', 6, 160, 280], ['news', 6, 160, 280]]) {
+  const zh = iniLines.filter(l => l.k === k && l.lang === ''), en = iniLines.filter(l => l.k === k && l.lang === 'en');
+  bad(zh.some(l => BAD_PROSE.test(l.raw)), `${k}= 不能包含控制字符或双向文本控制符`);
+  bad(en.some(l => BAD_PROSE.test(l.raw)), `${k}.en= 不能包含控制字符或双向文本控制符`);
+  bad(zh.some(l => !l.v), `${k}= 不能为空`);
+  bad(en.some(l => !l.v), `${k}.en= 不能为空`);
+  bad(en.length && !zh.length, `写了 ${k}.en= 也要写中文的 ${k}=`);
+  bad(zh.length > maxLines, `${k}= 最多写 ${maxLines} 行`);
+  bad(en.length > maxLines, `${k}.en= 最多写 ${maxLines} 行`);
+  bad(zh.some(l => [...l.v].length > maxZh), `${k}= 每行最多 ${maxZh} 个字`);
+  bad(en.some(l => [...l.v].length > maxEn), `${k}.en= 每行最多 ${maxEn} 个字符`);
 }
 const imgDims = b => {
   if (b.length > 24 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return ['.png', b.readUInt32BE(16), b.readUInt32BE(20)];
