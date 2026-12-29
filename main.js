@@ -521,6 +521,7 @@ function drawDizzyHalo(draw, cx, cy, sz, cw, ch, step) {
 const liveLayers = new Set();
 const FX_SLOTS = ['fx0', 'fx1'];
 const fxBursts = [];
+const deliveries = [];
 const SCAR_SLOTS = ['s0', 's1', 's2', 's3'];
 const scarClusters = [];
 let aimOwnerSlot = '';
@@ -560,7 +561,14 @@ function setLayer(name, v) {
     }
     while (liveLayers.size >= 16 && fxBursts.length && prio >= 1) {
       const oldFx = fxBursts.shift();
-      if (oldFx && liveLayers.delete(oldFx.slot)) desk.layer(oldFx.slot, null);
+      if (oldFx && oldFx.slot && liveLayers.delete(oldFx.slot)) desk.layer(oldFx.slot, null);
+    }
+    while (liveLayers.size >= 16 && prio >= 1) {
+      const layeredDel = deliveries.find(d => d.slot && liveLayers.has(d.slot));
+      if (!layeredDel) break;
+      const oldSlot = layeredDel.slot;
+      layeredDel.slot = '';
+      if (liveLayers.delete(oldSlot)) desk.layer(oldSlot, null);
     }
     if (liveLayers.size >= 16) return;
   }
@@ -1074,22 +1082,26 @@ function pollCapyPeers() {
 // 保留空操作静音占位，确保任何场景不主动弹窗说话（纸条卡片已按需求彻底移除）
 function showTip() {}
 
-// ---------- 高清动态特效池（fx0, fx1；降频 30Hz 绘制保性能，物理投递 bomb/chute 永不被装饰粒子淘汰） ----------
-const isDeliveryBurst = b => b && (b.kind === 'bomb' || b.kind === 'chute');
+// ---------- 高清动态特效池（fx0, fx1）与独立物理投递队列（deliveries；降频 30Hz 绘制，投递永不被装饰粒子/特效开关/图层回收吞掉） ----------
 function allocFxSlot(isDelivery = false) {
   const maxFx = planes.length > 6 ? 1 : FX_SLOTS.length;
-  const layeredCount = () => fxBursts.filter(b => b.slot).length;
+  const usedSlots = () => {
+    const s = new Set();
+    for (const b of fxBursts) if (b.slot) s.add(b.slot);
+    for (const d of deliveries) if (d.slot) s.add(d.slot);
+    return s;
+  };
   const evictDecorative = () => {
-    const idx = fxBursts.findIndex(b => b.slot && !isDeliveryBurst(b));
+    const idx = fxBursts.findIndex(b => b.slot);
     if (idx < 0) return '';
     const [old] = fxBursts.splice(idx, 1);
     setLayer(old.slot, null);
     return old.slot;
   };
-  while (layeredCount() >= maxFx) {
+  while (usedSlots().size >= maxFx) {
     if (!evictDecorative()) break;
   }
-  const used = new Set(fxBursts.filter(b => b.slot).map(b => b.slot));
+  const used = usedSlots();
   const free = FX_SLOTS.slice(0, maxFx).find(s => !used.has(s));
   if (free) return free;
   const reclaimed = evictDecorative();
@@ -1188,15 +1200,19 @@ function spawnBurst(kind, cx, cy, opts = {}) {
     }
     fxBursts.push({ slot, x: cx - w / 2, y: cy - h * 0.66, w, h, born: now, lastDraw: 0, dur, kind, dir, items, comic, comicStar: -1 });
   } else if (kind === 'chute' || kind === 'bomb') {
-    w = 180; h = 380; dur = kind === 'chute' ? 3.2 : 1.35;
+    w = 180; h = 380;
     const tx = clamp(cx - w / 2, 0, Math.max(0, space.w - w));
     const ty = clamp(cy - 20, barTop(space), Math.max(barTop(space), space.h - h));
-    items.push({
-      x: cx - tx, y: Math.max(24, cy - ty), vx: opts.vx ?? 0, vy: kind === 'chute' ? 95 : (opts.vy ?? 80),
-      targetY: clamp((opts.floorY ?? floorY(space)) - ty - 14, 60, h - 22),
-      gift: !!opts.gift,
+    const x0 = cx - tx, y0 = Math.max(24, cy - ty);
+    const targetY = clamp((opts.floorY ?? floorY(space)) - ty - 14, 60, h - 22);
+    const vx0 = opts.vx ?? 0;
+    const vy0 = kind === 'chute' ? 108 : (opts.vy ?? 80);
+    dur = kind === 'chute' ? Math.max(3.6, Math.max(0, targetY - y0) / 108 + 0.9) : 1.5;
+    deliveries.push({
+      slot, x: tx, y: ty, w, h, born: now, lastDraw: 0, dur, kind,
+      x0, y0, vx0, vy0, targetY, gift: !!opts.gift,
+      onHit: opts.onHit || null, hitDone: false,
     });
-    fxBursts.push({ slot, x: tx, y: ty, w, h, born: now, lastDraw: 0, dur, kind, items, comic, onHit: opts.onHit || null, hitDone: false, comicStar: -1 });
   }
 }
 
@@ -1207,13 +1223,88 @@ function clearAllFx() {
   }
 }
 
-function clearBombBursts() {
-  for (let i = fxBursts.length - 1; i >= 0; i--) {
-    if (fxBursts[i].kind === 'bomb') {
-      const [b] = fxBursts.splice(i, 1);
-      if (b?.slot) setLayer(b.slot, null);
+function detachDeliverySlots() {
+  for (const d of deliveries) {
+    if (d.slot) {
+      const s = d.slot;
+      d.slot = '';
+      setLayer(s, null);
     }
   }
+}
+
+function clearBombBursts() {
+  for (let i = deliveries.length - 1; i >= 0; i--) {
+    if (deliveries[i].kind === 'bomb') {
+      const [d] = deliveries.splice(i, 1);
+      if (d?.slot) setLayer(d.slot, null);
+    }
+  }
+}
+
+function stepDeliveries() {
+  if (!deliveries.length || !space || space.full) return 1000;
+  for (const d of [...deliveries]) {
+    const age = Math.max(0, now - d.born);
+    if (d.kind === 'chute') {
+      const curX = clamp(d.x0 + (1 - Math.cos(age * 4.5)) * (42 / 4.5), 34, d.w - 34);
+      const rawY = d.y0 + 108 * age;
+      const curY = Math.min(rawY, d.targetY);
+      if (rawY >= d.targetY) {
+        if (!d.hitDone) {
+          d.hitDone = true;
+          const cb = d.onHit;
+          d.onHit = null;
+          if ((capyAck && !d.gift) || age >= d.dur) {
+            const slot = d.slot; d.slot = '';
+            if (slot) setLayer(slot, null);
+            const idx = deliveries.indexOf(d);
+            if (idx >= 0) deliveries.splice(idx, 1);
+            if (cb) cb(d.x + curX, d.y + d.targetY);
+            continue;
+          }
+          if (d.dur - age > 0.55) d.dur = age + 0.55;
+          if (cb) cb(d.x + curX, d.y + d.targetY);
+        }
+        if (age >= d.dur) {
+          const slot = d.slot; d.slot = '';
+          if (slot) setLayer(slot, null);
+          const idx = deliveries.indexOf(d);
+          if (idx >= 0) deliveries.splice(idx, 1);
+          continue;
+        }
+      }
+      if (!d.slot) continue;
+      if (d.lastDraw && now - d.lastDraw < 0.036) continue;
+      d.lastDraw = now;
+      const sway = Math.round(Math.sin(age * 4.5) * 14);
+      const draw = [`sprite ${n1(curX - 32)} ${n1(curY - 34)} 64 64 8 4 ${d.gift ? FX.CHUTE_GIFT : FX.CHUTE_ORANGE} ${FX_FILE} ${n1(degNorm(sway))}`];
+      setLayer(d.slot, { x: +clamp(d.x, 0, Math.max(0, space.w - 4)).toFixed(1), y: +clamp(d.y, 0, Math.max(0, space.h - 4)).toFixed(1), w: d.w, h: d.h, hit: false, draw });
+    } else if (d.kind === 'bomb') {
+      const curX = clamp(d.x0 + d.vx0 * age, 16, d.w - 16);
+      const rawY = d.y0 + d.vy0 * age + 600 * age * age;
+      if (rawY >= d.targetY || age >= d.dur) {
+        const hitY = rawY >= d.targetY ? d.targetY : Math.min(rawY, d.targetY);
+        const slot = d.slot; d.slot = '';
+        if (slot) setLayer(slot, null);
+        const idx = deliveries.indexOf(d);
+        if (idx >= 0) deliveries.splice(idx, 1);
+        if (!d.hitDone) {
+          d.hitDone = true;
+          const cb = d.onHit;
+          d.onHit = null;
+          if (cb) cb(d.x + curX, d.y + hitY);
+        }
+        continue;
+      }
+      if (!d.slot) continue;
+      if (d.lastDraw && now - d.lastDraw < 0.036) continue;
+      d.lastDraw = now;
+      const draw = [`sprite ${n1(curX - 16)} ${n1(rawY - 16)} 32 32 8 4 ${Math.floor(age * 10) % 2 ? BALL_A : BALL_B} ${sheetFile()} ${n1(degNorm(age * 460))}`];
+      setLayer(d.slot, { x: +clamp(d.x, 0, Math.max(0, space.w - 4)).toFixed(1), y: +clamp(d.y, 0, Math.max(0, space.h - 4)).toFixed(1), w: d.w, h: d.h, hit: false, draw });
+    }
+  }
+  return deliveries.length ? 36 : 1000;
 }
 
 function stepFx(dt) {
@@ -1226,32 +1317,6 @@ function stepFx(dt) {
     // 物理步进始终实时平滑，Direct2D 重绘节流在 ~33ms（30Hz），高刷 144Hz 屏幕下也不吃 CPU！
     if (b.kind === 'wind') {
       for (const it of b.items) it.x += it.vx * dt;
-    } else if (b.kind === 'chute') {
-      const it = b.items[0];
-      it.x = clamp(it.x + Math.sin(age * 4.5) * 42 * dt, 34, b.w - 34);
-      it.y += 108 * dt;
-      if (it.y >= it.targetY) {
-        it.y = it.targetY;
-        if (!b.hitDone) {
-          b.hitDone = true;
-          if (b.onHit) b.onHit(b.x + it.x, b.y + it.y);
-          if (capyAck && !it.gift) { if (b.slot) setLayer(b.slot, null); fxBursts.splice(i, 1); continue; }
-        }
-        if (age > 0.3 && b.dur - age > 0.55) b.dur = age + 0.55;
-      }
-    } else if (b.kind === 'bomb') {
-      const it = b.items[0];
-      it.vy += 1200 * dt;
-      it.x = clamp(it.x + it.vx * dt, 16, b.w - 16);
-      it.y += it.vy * dt;
-      if (it.y >= it.targetY) {
-        it.y = it.targetY;
-        if (!b.hitDone) {
-          b.hitDone = true;
-          if (b.onHit) b.onHit(b.x + it.x, b.y + it.y);
-          if (b.slot) setLayer(b.slot, null); fxBursts.splice(i, 1); continue;
-        }
-      }
     } else {
       for (const it of b.items) {
         it.vy += it.g * dt;
@@ -1303,13 +1368,6 @@ function stepFx(dt) {
         if (r < 1 || it.x < 4 || it.x > b.w - 4 || it.y < 4 || it.y > b.h - 4) continue;
         draw.push(`circle ${n1(it.x)} ${n1(it.y)} ${n1(r)} ${cInner}`);
       }
-    } else if (b.kind === 'chute') {
-      const it = b.items[0];
-      const sway = Math.round(Math.sin(age * 4.5) * 14);
-      draw.push(`sprite ${n1(it.x - 32)} ${n1(it.y - 34)} 64 64 8 4 ${it.gift ? FX.CHUTE_GIFT : FX.CHUTE_ORANGE} ${FX_FILE} ${n1(degNorm(sway))}`);
-    } else if (b.kind === 'bomb') {
-      const it = b.items[0];
-      draw.push(`sprite ${n1(it.x - 16)} ${n1(it.y - 16)} 32 32 8 4 ${Math.floor(age * 10) % 2 ? BALL_A : BALL_B} ${sheetFile()} ${n1(degNorm(age * 460))}`);
     } else {
       if (b.comicStar >= 0 && t < 0.48) {
         const s = 84 + t * 136;
@@ -1864,6 +1922,7 @@ function setPropKind(pr, nextKind) {
 }
 
 function clearAllPropLayers() {
+  clearPropHoverCache();
   for (const s of PROP_SLOTS) setLayer(s, null);
   for (const gs of PROP_GROUP_SLOTS) {
     setLayer(gs, null);
@@ -1880,6 +1939,7 @@ function reconcilePropLayerMode(forceRedraw = true) {
     if (forceRedraw) drawCompositeProps(true);
   } else {
     if (propCompositeActive || liveLayers.has('props_grp0') || liveLayers.has('props_grp1')) {
+      clearPropHoverCache();
       for (const gs of PROP_GROUP_SLOTS) {
         setLayer(gs, null);
         propGroupCache[gs] = { key: '', pos: '' };
@@ -1989,6 +2049,7 @@ function addProp(kind, x = null, y = null) {
     const dropIdx = props.findIndex(p => !p.drag);
     const old = props.splice(dropIdx >= 0 ? dropIdx : 0, 1)[0];
     if (old) {
+      clearPropHoverCache(old);
       setLayer(old.slot, null);
       if (old.kind === 'fan') notifyCapyFan();
     }
@@ -2033,6 +2094,7 @@ function removeProp(pr) {
   const idx = props.indexOf(pr);
   if (idx < 0) return;
   const wasKind = pr.kind;
+  clearPropHoverCache(pr);
   if (activePropDrag === pr) activePropDrag = null;
   setLayer(pr.slot, null);
   props.splice(idx, 1);
@@ -2055,6 +2117,7 @@ function removePropsOfKind(kind) {
   for (let i = props.length - 1; i >= 0; i--) {
     if (props[i].kind === kind) {
       const pr = props.splice(i, 1)[0];
+      clearPropHoverCache(pr);
       if (activePropDrag === pr) activePropDrag = null;
       setLayer(pr.slot, null);
       if (menuCtx.kind === 'prop' && menuCtx.slot === pr.slot) menuCtx = { kind: 'bar', slot: '' };
@@ -2314,6 +2377,9 @@ function drawCompositeProps(force = false) {
   for (const gs of PROP_GROUP_SLOTS) {
     const list = buckets[gs];
     propGroupMembers[gs] = list.map(m => m.pr);
+    if (lastHoveredPropByGroup[gs] && !propGroupMembers[gs].includes(lastHoveredPropByGroup[gs])) {
+      lastHoveredPropByGroup[gs] = null;
+    }
     if (!list.length) {
       setLayer(gs, null);
       propGroupCache[gs] = { key: '', pos: '' };
@@ -2370,27 +2436,27 @@ function drawProp(pr, force = false) {
   setLayer(pr.slot, { x: vis.lx, y: vis.ly, w: vis.cw, h: vis.ch, hit: true, draw: vis.draw });
 }
 
-const lastHoveredPropByGroup = { props_grp0: '', props_grp1: '' };
+const lastHoveredPropByGroup = { props_grp0: null, props_grp1: null };
+function clearPropHoverCache(target = null) {
+  for (const gs of PROP_GROUP_SLOTS) {
+    if (!target || lastHoveredPropByGroup[gs] === target) lastHoveredPropByGroup[gs] = null;
+  }
+}
 function findPropInGroup(grpSlot, x, y) {
   const candidates = (propGroupMembers[grpSlot]?.length ? propGroupMembers[grpSlot] : props)
     .filter(pr => !(pr.kind === 'balloon' && now < pr.respawnAt));
-  if (!candidates.length) return null;
+  if (!candidates.length) {
+    lastHoveredPropByGroup[grpSlot] = null;
+    return null;
+  }
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     const remembered = lastHoveredPropByGroup[grpSlot];
-    if (remembered) {
-      const hit = candidates.find(pr => pr.slot === remembered);
-      if (hit) return hit;
-    }
-    if (menuCtx.kind === 'prop' && menuCtx.slot) {
-      const hit = candidates.find(pr => pr.slot === menuCtx.slot);
-      if (hit) return hit;
-    }
-    return null;
+    return remembered && candidates.includes(remembered) ? remembered : null;
   }
   for (let i = candidates.length - 1; i >= 0; i--) {
     const pr = candidates[i], hb = pr.hitBox;
     if (hb && x >= hb.x && x <= hb.x + hb.w && y >= hb.y && y <= hb.y + hb.h) {
-      lastHoveredPropByGroup[grpSlot] = pr.slot;
+      lastHoveredPropByGroup[grpSlot] = pr;
       return pr;
     }
   }
@@ -2400,7 +2466,7 @@ function findPropInGroup(grpSlot, x, y) {
     const d = Math.hypot(x - pr.x, y - pr.y);
     if (d < bestDist) { bestDist = d; best = pr; }
   }
-  if (best) lastHoveredPropByGroup[grpSlot] = best.slot;
+  lastHoveredPropByGroup[grpSlot] = best;
   return best;
 }
 
@@ -2442,12 +2508,35 @@ function predictBallistic(plane, ax, ay, vx0, vy0) {
 
 // 弹弓渐进阻尼皮筋拉距与 420px 大拉距蓄力初速映射（满蓄 1550–1950 px/s）
 const SLING_MAX_RAW_PULL = 420;
+const PLANE_HOLD_GLOVE_SEC = 0.30;
+const PLANE_SLING_DISP = 18;
 const slingshotVisualDist = r => Math.min(300, r <= 185 ? r : 185 + (r - 185) * 0.36);
 function slingshotLaunchPower(rawPull, spec) {
   const eff = clamp(rawPull, 0, SLING_MAX_RAW_PULL);
   const charge = clamp((eff - 24) / (SLING_MAX_RAW_PULL - 24), 0, 1);
   const base = 420 + Math.pow(charge, 0.92) * 1330;
   return clamp(base * (0.85 + 0.15 * (spec?.launch ?? 1.0)), 420, Math.min(spec?.maxV ?? 2350, 1950));
+}
+
+function syncSlingshotReticle(plane, d) {
+  if (!space || !d) return null;
+  const ax = d.anchorX, forkY = d.anchorY - 20;
+  const dx = ax - plane.x, dy = forkY - plane.y;
+  const visDist = Math.hypot(dx, dy);
+  const rawPull = Number.isFinite(d.rawPull) ? d.rawPull : visDist;
+  if (rawPull < 24 || (visDist < 1 && !Number.isFinite(d.pullDirX))) {
+    d.reticleX = NaN;
+    d.reticleY = NaN;
+    return null;
+  }
+  const ux = Number.isFinite(d.pullDirX) ? d.pullDirX : (dx / visDist);
+  const uy = Number.isFinite(d.pullDirY) ? d.pullDirY : (dy / visDist);
+  const power = slingshotLaunchPower(rawPull, MODEL_SPEC[plane.model]);
+  const pts = predictBallistic(plane, ax, forkY, ux * power, uy * power);
+  const retPt = pts[Math.min(pts.length - 1, 6)];
+  d.reticleX = clamp(retPt.x, 24, space.w - 24);
+  d.reticleY = clamp(retPt.y, barTop(space) + 24, floorY(space) - 24);
+  return { ux, uy, pts };
 }
 
 function drawAim(plane) {
@@ -2487,15 +2576,9 @@ function drawAim(plane) {
     plane.overloadAt = 0;
   }
 
-  const ux = Number.isFinite(d.pullDirX) ? d.pullDirX : (dx / visDist);
-  const uy = Number.isFinite(d.pullDirY) ? d.pullDirY : (dy / visDist);
-  const spec = MODEL_SPEC[plane.model];
-  const power = slingshotLaunchPower(rawPull, spec);
-  const vx0 = ux * power, vy0 = uy * power;
-  const pts = predictBallistic(plane, ax, forkY, vx0, vy0);
-  const retPt = pts[Math.min(pts.length - 1, 6)];
-  d.reticleX = clamp(retPt.x, 24, space.w - 24);
-  d.reticleY = clamp(retPt.y, barTop(space) + 24, floorY(space) - 24);
+  const calc = syncSlingshotReticle(plane, d);
+  if (!calc) return;
+  const { ux, uy, pts } = calc;
 
   // 竖立木质 Y 形弹弓左右双叉固定挂点 + 兜住纸飞机机尾的皮革皮兜坐标
   const fL = { x: ax - 16, y: forkY - 2 };
@@ -5297,7 +5380,7 @@ class Plane {
         return motionMs(true);
       }
       // 纸飞机混合模式原地长按 >= 0.30s 且期间最大位移 < 18px（且未锁定弹弓）-> 自动切白手套自由全屏拖动
-      if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && (now - d.startT >= 0.30) && (d.maxDisp || 0) < 18) {
+      if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && (now - d.startT >= PLANE_HOLD_GLOVE_SEC) && (d.maxDisp || 0) < PLANE_SLING_DISP) {
         d.kind = 'glove_carry';
         clearAimLayer(this.slot);
         this.draw(true);
@@ -7879,6 +7962,7 @@ function loop() {
 
   if (!space || space.full || space.idle) {
     if (fxBursts.length) clearAllFx();
+    if (deliveries.length) detachDeliverySlots();
     cancelAllAimHolds(false);
     if (activePropDrag) { activePropDrag.drag = null; activePropDrag = null; }
     clearAimLayer();
@@ -7914,7 +7998,7 @@ function loop() {
   }
 
   let minWait = 900;
-  let highAct = fxBursts.length > 0;
+  let highAct = fxBursts.length > 0 || deliveries.length > 0;
   for (const p of planes) {
     const topBarActive = p.perch?.kind === 'topbar' && p.tbState !== 'rest';
     const squashing = p.impactSquashDur > 0 && now < p.impactSquashAt + p.impactSquashDur;
@@ -7922,7 +8006,8 @@ function loop() {
     minWait = Math.min(minWait, p.tick(dt));
   }
   const fxWait = stepFx(dt);
-  const wait = clamp(Math.min(minWait, fxWait, propWait, scarWait), motionMs(highAct), 1000);
+  const delivWait = stepDeliveries();
+  const wait = clamp(Math.min(minWait, fxWait, delivWait, propWait, scarWait), motionMs(highAct), 1000);
 
   flushStats(false);
   timer = setTimeout(loop, wait);
@@ -8022,6 +8107,7 @@ function updatePlaneSlingshot(p, d, cx, cy) {
   p.x = clamp(r > 1 ? d.anchorX + (rx / r) * cl : cx, 12, space.w - 12);
   p.y = clamp(r > 1 ? forkY + (ry / r) * cl : cy, barTop(space) + 12, floorY(space) - 12);
   if (r >= 12) p.ang = Math.atan2(-ry, -rx);
+  syncSlingshotReticle(p, d);
 }
 
 desk.on('layer', e => {
@@ -8055,6 +8141,13 @@ desk.on('layer', e => {
 
   // 1. 折纸桌面小部件交互（支持独立图层 prop0..5 与复合防爆图层 props_grp0..1 按坐标精确命中！）
   const isPropGrp = e.name === 'props_grp0' || e.name === 'props_grp1';
+  if (isPropGrp && e.type === 'leave') {
+    const prev = lastHoveredPropByGroup[e.name];
+    lastHoveredPropByGroup[e.name] = null;
+    if (prev) scheduleMenuReset(prev.slot);
+    else if (menuCtx.kind === 'prop') scheduleMenuReset(menuCtx.slot);
+    return;
+  }
   const pr = isPropGrp
     ? ((e.type === 'move' || e.type === 'up') && activePropDrag ? activePropDrag : findPropInGroup(e.name, e.x, e.y))
     : props.find(k => k.slot === e.name);
@@ -8063,7 +8156,6 @@ desk.on('layer', e => {
       setMenuContext('prop', pr.slot);
       if (e.button === 1) return;
     } else if (e.type === 'leave') {
-      if (isPropGrp) lastHoveredPropByGroup[e.name] = '';
       scheduleMenuReset(pr.slot);
       return;
     }
@@ -8416,7 +8508,8 @@ desk.on('layer', e => {
     d.moveVx = stepX / stepDt;
     d.swingDeg = (d.swingDeg || 0) * 0.72 + clamp(-d.moveVx * 0.024, -22, 22) * 0.28;
     d.travel += stepD;
-    d.maxDisp = Math.max(d.maxDisp || 0, Math.hypot(e.x - d.startX, e.y - d.startY));
+    const prevMaxDisp = d.maxDisp || 0;
+    d.maxDisp = Math.max(prevMaxDisp, Math.hypot(e.x - d.startX, e.y - d.startY));
     d.path.push({ x: e.x, y: e.y, t: now });
     if (d.path.length > 14) d.path.shift();
 
@@ -8509,20 +8602,22 @@ desk.on('layer', e => {
       return;
     }
 
-    // 5) 经典纸飞机：0.30s 内拉出 >= 18px 立即锁定弹弓（大拉距 250/420px/跨屏永不切白手套！）；原地按住 >= 0.30s (<18px) 才切白手套
+    // 5) 经典纸飞机：统一 0.30s 临界区；先判长按是否已在 prevMaxDisp < 18 时成熟，杜绝定时器调度竞态
     const tm = throwMode();
     const dispFromStart = Math.hypot(e.x - d.startX, e.y - d.startY);
+    const elapsed = now - d.startT;
     if ((tm === 'hybrid' || tm === 'slingshot') && !d.slingshot && !d.slingshotLocked) {
-      if (dispFromStart >= 18 && (now - d.startT < 0.36)) {
-        d.slingshot = true;
-        d.slingshotLocked = true;
-      } else if (now - d.startT >= 0.30 && (d.maxDisp || 0) < 18) {
+      if (tm === 'hybrid' && elapsed >= PLANE_HOLD_GLOVE_SEC && prevMaxDisp < PLANE_SLING_DISP) {
         d.kind = 'glove_carry';
         clearAimLayer(p.slot);
         p.x = clamp(e.x, 28, space.w - 28);
         p.y = clamp(e.y, 18, floorY(space) - 20);
         p.draw(true);
         return;
+      }
+      if (dispFromStart >= PLANE_SLING_DISP && (tm === 'slingshot' || elapsed < PLANE_HOLD_GLOVE_SEC)) {
+        d.slingshot = true;
+        d.slingshotLocked = true;
       }
     }
     if (d.slingshot) {
@@ -8555,6 +8650,9 @@ desk.on('layer', e => {
     const endY = Number.isFinite(e.y) ? e.y : p.y;
     const netDist = Math.hypot(endX - d.startX, endY - d.startY);
     const spec = MODEL_SPEC[p.model];
+    if (d.kind === 'plane' && !d.slingshot && !d.slingshotLocked && throwMode() === 'hybrid' && held >= PLANE_HOLD_GLOVE_SEC && (d.maxDisp || 0) < PLANE_SLING_DISP) {
+      d.kind = 'glove_carry';
+    }
 
     if (d.crumpledInHand) {
       const fv = calcFlickVel(d.path, endX, endY, 1.15, 2200);
@@ -9855,10 +9953,18 @@ if (!desk.storage.get('v15_party_default', false)) {
   desk.storage.set('v15_party_default', true);
   if (!extraFormPref && (!desk.settings.form || String(desk.settings.form) === 'plane')) setOpt('form', 'party');
 }
-// 一次性迁移 v1.0.1 遗留 extraForm 偏好至新二级派系字段
-if (extraFormPref && FORMS.includes(extraFormPref) && !desk.storage.get('v122_extra_migrated', false)) {
-  desk.storage.set('v122_extra_migrated', true);
-  if (!desk.settings.form || String(desk.settings.form) === 'party') setFormPref(extraFormPref);
+// 一次性迁移 v1.0.1 遗留 extraForm 或旧版直接形态至新二级派系字段，不覆盖已使用新派系配置的用户
+const hasNewFactionSetting = ['sky_mix', 'land_mix', 'stunt_mix'].includes(String(desk.settings.form || ''))
+  || Boolean(desk.settings.form_sky || desk.settings.form_land || desk.settings.form_stunt);
+if (!desk.storage.get('v123_extra_migrated', false)) {
+  if (!hasNewFactionSetting) {
+    if (extraFormPref && FORMS.includes(extraFormPref)) {
+      setFormPref(extraFormPref);
+    } else if (FORMS.includes(String(desk.settings.form || ''))) {
+      setFormPref(String(desk.settings.form));
+    }
+  }
+  desk.storage.set('v123_extra_migrated', true);
 }
 refreshChrome();
 syncFleet(true);
