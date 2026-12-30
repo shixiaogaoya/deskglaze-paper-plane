@@ -8143,7 +8143,7 @@ desk.on('layer', e => {
     return;
   }
   const pr = isPropGrp
-    ? ((e.type === 'move' || e.type === 'up') && activePropDrag ? activePropDrag : findPropInGroup(e.name, e.x, e.y))
+    ? ((e.type === 'move' || (e.type === 'up' && (e.button ?? 0) === 0)) && activePropDrag ? activePropDrag : findPropInGroup(e.name, e.x, e.y))
     : props.find(k => k.slot === e.name);
   if (pr) {
     if (e.type === 'enter' || (e.type === 'down' && e.button === 1)) {
@@ -8182,7 +8182,7 @@ desk.on('layer', e => {
       pr.y = clamp(e.y + pr.drag.dy, barTop(space) + 54, floorY(space) - 54);
       pr.baseY = pr.y;
       drawProp(pr, true);
-    } else if (e.type === 'up') {
+    } else if (e.type === 'up' && (e.button ?? 0) === 0 && pr.drag) {
       const wasClick = pr.drag && !pr.drag.moved;
       const wasMoved = pr.drag && pr.drag.moved;
       pr.drag = null;
@@ -8213,7 +8213,7 @@ desk.on('layer', e => {
   if (!p || p.mode === 'respawn') return;
 
   if (e.type === 'down' && e.button === 1) {
-    cancelAllAimHolds(false);
+    if (!planes.some(k => k.drag)) cancelAllAimHolds(false);
     setMenuContext('pet', p.slot);
     return;
   }
@@ -8633,7 +8633,7 @@ desk.on('layer', e => {
     wake(); return;
   }
 
-  if (e.type === 'up') {
+  if (e.type === 'up' && (e.button ?? 0) === 0) {
     const d = p.drag;
     p.drag = null;
     clearAimLayer(p.slot);

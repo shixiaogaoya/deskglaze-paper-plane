@@ -55,10 +55,12 @@ for (const [k, max, val] of [['name', 24, get('name')], ['name.en', 24, getLang(
 const BAD_PROSE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const iniLines = ini.replace(/^\ufeff/, '').split(/\r?\n/).filter(l => !l.startsWith('#') && l.includes('=')).map(l => {
   const i = l.indexOf('='), [k, ...c] = l.slice(0, i).trim().split('.'), raw = l.slice(i + 1);
-  return { k, lang: c.join('.'), v: raw.trim(), raw };
+  return { k, lang: c.join('.'), v: raw.trim(), raw, dot: c.length > 0 };
 });
 for (const [k, maxLines, maxZh, maxEn] of [['about', 8, 200, 360], ['note', 6, 160, 280], ['news', 6, 160, 280]]) {
-  const zh = iniLines.filter(l => l.k === k && l.lang === ''), en = iniLines.filter(l => l.k === k && l.lang === 'en');
+  const zh = iniLines.filter(l => l.k === k && ((!l.dot && l.lang === '') || l.lang === 'zh'));
+  const en = iniLines.filter(l => l.k === k && l.lang === 'en');
+  bad(iniLines.some(l => l.k === k && l.dot && l.lang !== 'zh' && l.lang !== 'en'), `${k} 只支持裸键、.zh 或 .en`);
   bad(zh.some(l => BAD_PROSE.test(l.raw)), `${k}= 不能包含控制字符或双向文本控制符`);
   bad(en.some(l => BAD_PROSE.test(l.raw)), `${k}.en= 不能包含控制字符或双向文本控制符`);
   bad(zh.some(l => !l.v), `${k}= 不能为空`);
